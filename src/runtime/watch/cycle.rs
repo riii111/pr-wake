@@ -808,17 +808,23 @@ mod tests {
             #[case] resent: bool,
         ) {
             let fixture = Fixture::new(json!({}), Read::Again, "worker");
-            fixture.update(|world| world.summary.mergeable = "CONFLICTING".to_owned());
+            fixture.update(|world| {
+                world.summary.mergeable = "CONFLICTING".to_owned();
+                world.comments = vec![comment()];
+            });
             fixture.cycle();
             assert_eq!(fixture.sent().len(), 1);
             let prompt = fixture.prompt(0);
             assert!(prompt.contains("コンフリクト"));
+            assert!(prompt.contains(&format!("{PR}#discussion_r1")));
 
             fixture.later(10);
             fixture.update(|world| {
                 let mut recent = vec![json!({ "type": "reasoning" }); 31];
                 recent.push(json!({
-                    "type": "agentMessage", "phase": "final_answer", "text": "コンフリクトを解消した",
+                    "type": "agentMessage",
+                    "phase": "final_answer",
+                    "text": format!("コンフリクトを解消し、{PR}#discussion_r1 に対応した"),
                 }));
                 world.codex_read = Some(json!({
                     "thread": { "id": "worker", "status": { "type": "idle" } },
@@ -855,6 +861,7 @@ mod tests {
                 fixture.state().delivered.is_none(),
                 source == Some("reviewer")
             );
+            assert_eq!(fixture.logged("answer_incomplete"), []);
             if resent {
                 assert_eq!(fixture.prompt(1), prompt);
             }
