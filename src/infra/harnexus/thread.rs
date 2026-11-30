@@ -2,6 +2,7 @@ use std::sync::LazyLock;
 
 use jiff::Timestamp;
 use regex::Regex;
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::app::watch::{
@@ -34,27 +35,33 @@ struct Page {
     next_cursor: Option<String>,
 }
 
-enum Lookup<T> {
+enum ReadError {
     Gone,
     Unknown,
-    Found(T),
+}
+
+#[derive(Clone, Copy)]
+enum ReadPage<'cursor> {
+    Turns(Option<&'cursor str>),
+    Items(&'cursor str),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ItemPage {
+    thread_id: String,
+    turn_id: String,
+    items: Vec<Value>,
+    next_item_cursor: Option<String>,
 }
 
 struct Turn {
+    id: Option<String>,
     status: String,
     started_at: Option<f64>,
     completed_at: Option<f64>,
-    origin: Origin,
-    // A delegated turn's source thread and message, which tell our message apart from another thread's.
-    delegation: Option<Delegation>,
-    answer: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Origin {
-    Owner,
-    Delegated,
-    Other,
+    items: Vec<Value>,
+    next_item_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +74,6 @@ struct Delegation {
 // `unsupported` is the client's own outcome for a bridge it never wrote to.
 pub(super) const NOT_SENT: [&str; 4] = ["not_sent", "rejected", "invalid", "unsupported"];
 
-// A runaway cursor stops here; the answer wait then gives up as for a lost turn.
 const MAX_PAGES: usize = 20;
 
 const OUTPUT_CHARS: u64 = 2000;
@@ -99,18 +105,14 @@ impl<'app> CodexWorkers<'app> {
         Self { call, registered }
     }
 
-    // `Unknown` when the app could not be asked, as while it is closed or the Mac sleeps.
     fn read_thread(
         &mut self,
         caller: &str,
         thread: &str,
         sent_at: Option<Timestamp>,
-    ) -> Lookup<ThreadView> {
-        let first = match self.read_page(caller, thread, None) {
-            Lookup::Found(page) => page,
-            Lookup::Gone => return Lookup::Gone,
-            Lookup::Unknown => return Lookup::Unknown,
-        };
+        now: Timestamp,
+    ) -> Result<ThreadView, ReadError> {
+        let first = self.read_page(caller, thread, None)?;
         let mut turns = first.turns;
         let after = sent_at.map(turns_after);
         let mut cursor = first.next_cursor;
@@ -124,38 +126,98 @@ impl<'app> CodexWorkers<'app> {
             if oldest < after {
                 break;
             }
-            match self.read_page(caller, thread, Some(&next)) {
-                Lookup::Found(older) => {
-                    turns.extend(older.turns);
-                    cursor = older.next_cursor;
-                }
-                Lookup::Gone => return Lookup::Gone,
-                Lookup::Unknown => return Lookup::Unknown,
+            let older = self.read_page(caller, thread, Some(&next))?;
+            turns.extend(older.turns);
+            cursor = older.next_cursor;
+        }
+
+        for (index, turn) in turns.iter_mut().enumerate() {
+            let may_answer =
+                after.is_some_and(|after| turn.started_at.is_some_and(|at| at >= after));
+            let may_be_owner = index == 0
+                && !first.active
+                && turn.status != "inProgress"
+                && recently_completed(turn, now);
+            if may_answer || may_be_owner {
+                self.read_older_items(caller, thread, turn)?;
             }
         }
 
-        Lookup::Found(ThreadView {
+        Ok(ThreadView {
             active: first.active,
             turns,
         })
     }
 
-    fn read_page(&mut self, caller: &str, thread: &str, cursor: Option<&str>) -> Lookup<Page> {
+    fn read_page(
+        &mut self,
+        caller: &str,
+        thread: &str,
+        cursor: Option<&str>,
+    ) -> Result<Page, ReadError> {
+        let read = self.read(caller, thread, ReadPage::Turns(cursor))?;
+        page_of(&read)
+    }
+
+    fn read_older_items(
+        &mut self,
+        caller: &str,
+        thread: &str,
+        turn: &mut Turn,
+    ) -> Result<(), ReadError> {
+        let Some(mut cursor) = turn.next_item_cursor.take() else {
+            return Ok(());
+        };
+        let id = turn.id.as_deref().ok_or(ReadError::Unknown)?;
+        let mut pages = vec![std::mem::take(&mut turn.items)];
+        for _ in 0..MAX_PAGES {
+            let read = self.read(caller, thread, ReadPage::Items(&cursor))?;
+            let page: ItemPage =
+                serde_json::from_value(Value::Object(read)).map_err(|_| ReadError::Unknown)?;
+            if page.thread_id != thread || page.turn_id != id {
+                return Err(ReadError::Unknown);
+            }
+            pages.push(page.items);
+            let Some(next) = page.next_item_cursor else {
+                // Each page is chronological, but the app returns the newest page first.
+                turn.items = pages.into_iter().rev().flatten().collect();
+                return Ok(());
+            };
+            cursor = next;
+        }
+
+        // The unread items could contain the notification, so this read cannot justify a resend.
+        Err(ReadError::Unknown)
+    }
+
+    fn read(
+        &mut self,
+        caller: &str,
+        thread: &str,
+        page: ReadPage<'_>,
+    ) -> Result<Map<String, Value>, ReadError> {
         // A Codex thread shows a delegation only in the call's output, so outputs are read but cut short.
         let mut arguments = Map::from_iter([
             ("threadId".to_owned(), Value::from(thread)),
-            ("turnLimit".to_owned(), Value::from(5)),
             ("includeOutputs".to_owned(), Value::from(true)),
             (
                 "maxOutputCharsPerItem".to_owned(),
                 Value::from(OUTPUT_CHARS),
             ),
         ]);
-        if let Some(cursor) = cursor {
-            arguments.insert("cursor".to_owned(), Value::from(cursor));
+        match page {
+            ReadPage::Turns(cursor) => {
+                arguments.insert("turnLimit".to_owned(), Value::from(5));
+                if let Some(cursor) = cursor {
+                    arguments.insert("cursor".to_owned(), Value::from(cursor));
+                }
+            }
+            ReadPage::Items(cursor) => {
+                arguments.insert("itemCursor".to_owned(), Value::from(cursor));
+            }
         }
         let answer = (self.call)(caller, "read_thread", arguments);
-        page_of(&answer)
+        read_json(&answer)
     }
 }
 
@@ -171,10 +233,10 @@ impl Workers for CodexWorkers<'_> {
         awaited: Option<&Delivered>,
         now: Timestamp,
     ) -> Option<WorkerView> {
-        let view = match self.read_thread(sender, worker, awaited.map(|sent| sent.at)) {
-            Lookup::Found(view) => view,
-            Lookup::Gone => return Some(WorkerView::Gone),
-            Lookup::Unknown => return None,
+        let view = match self.read_thread(sender, worker, awaited.map(|sent| sent.at), now) {
+            Ok(view) => view,
+            Err(ReadError::Gone) => return Some(WorkerView::Gone),
+            Err(ReadError::Unknown) => return None,
         };
         let answer = awaited
             .and_then(|sent| answer_to(&view.turns, sent))
@@ -203,7 +265,7 @@ impl Workers for CodexWorkers<'_> {
     }
 }
 
-fn page_of(answer: &Map<String, Value>) -> Lookup<Page> {
+fn read_json(answer: &Map<String, Value>) -> Result<Map<String, Value>, ReadError> {
     let text = result_text(answer);
     // Protocol 1 names a failed tool by its kind and repeats the app's text as the message.
     let failure = answer
@@ -214,19 +276,21 @@ fn page_of(answer: &Map<String, Value>) -> Lookup<Page> {
         .get("outcome")
         .is_some_and(|outcome| outcome == "done");
     if !done {
-        return if failure.contains(NO_THREAD) {
-            Lookup::Gone
+        return Err(if failure.contains(NO_THREAD) {
+            ReadError::Gone
         } else {
-            Lookup::Unknown
-        };
+            ReadError::Unknown
+        });
     }
 
-    let Some(Value::Object(read)) = serde_json::from_str::<Value>(&text).ok() else {
-        return Lookup::Unknown;
-    };
-    let Some(thread) = read.get("thread").and_then(Value::as_object) else {
-        return Lookup::Unknown;
-    };
+    serde_json::from_str(&text).map_err(|_| ReadError::Unknown)
+}
+
+fn page_of(read: &Map<String, Value>) -> Result<Page, ReadError> {
+    let thread = read
+        .get("thread")
+        .and_then(Value::as_object)
+        .ok_or(ReadError::Unknown)?;
     let status = thread
         .get("status")
         .and_then(Value::as_object)
@@ -246,7 +310,7 @@ fn page_of(answer: &Map<String, Value>) -> Lookup<Page> {
         .filter(|page| page.get("hasMore") == Some(&Value::Bool(true)))
         .and_then(|page| page.get("nextCursor")?.as_str())
         .map(str::to_owned);
-    Lookup::Found(Page {
+    Ok(Page {
         active: status.is_some_and(|status| status == "active"),
         turns,
         next_cursor,
@@ -268,27 +332,20 @@ pub(super) fn result_text(answer: &Map<String, Value>) -> String {
 }
 
 fn turn_of(turn: &Map<String, Value>) -> Turn {
-    let items = turn
-        .get("items")
-        .and_then(Value::as_array)
-        .map_or_default(Vec::as_slice);
-    let first = items.first();
-    let delegation = first.and_then(delegation_of);
-    let origin = if delegation.is_some() {
-        Origin::Delegated
-    } else if first.is_some_and(|first| first.get("type").is_some_and(|kind| kind == "userMessage"))
-    {
-        Origin::Owner
-    } else {
-        Origin::Other
-    };
     Turn {
+        id: turn.get("id").and_then(Value::as_str).map(str::to_owned),
         status: js_string(turn.get("status")),
         started_at: turn.get("startedAt").and_then(Value::as_f64),
         completed_at: turn.get("completedAt").and_then(Value::as_f64),
-        origin,
-        delegation,
-        answer: final_text_of(items),
+        items: turn
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+        next_item_cursor: turn
+            .get("nextItemCursor")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     }
 }
 
@@ -383,13 +440,19 @@ fn is_busy(view: &ThreadView, now: Timestamp) -> bool {
     if view.active || latest.is_some_and(|turn| turn.status == "inProgress") {
         return true;
     }
-    let now = now.as_duration().as_secs_f64();
     latest.is_some_and(|turn| {
-        turn.origin == Origin::Owner
-            && turn
-                .completed_at
-                .is_some_and(|completed| now - completed < OWNER_GRACE_SECONDS)
+        recently_completed(turn, now)
+            && turn.items.first().is_some_and(|first| {
+                first.get("type").is_some_and(|kind| kind == "userMessage")
+                    && delegation_of(first).is_none()
+            })
     })
+}
+
+fn recently_completed(turn: &Turn, now: Timestamp) -> bool {
+    let now = now.as_duration().as_secs_f64();
+    turn.completed_at
+        .is_some_and(|completed| now - completed < OWNER_GRACE_SECONDS)
 }
 
 // The turn our message started: sent from our thread with our text, no earlier than we sent it.
@@ -397,9 +460,15 @@ fn answer_to<'turns>(turns: &'turns [Turn], sent: &Delivered) -> Option<&'turns 
     let after = turns_after(sent.at);
     // Turns are listed newest first, so `rfind` takes the earliest turn that matches.
     turns.iter().rfind(|turn| {
-        turn.delegation.as_ref().is_some_and(|delegation| {
-            delegation.source == sent.sender && is_prompt_of(&delegation.input, &sent.prompt)
-        }) && turn.started_at.is_some_and(|started| started >= after)
+        turn.started_at.is_some_and(|started| started >= after)
+            && turn
+                .items
+                .first()
+                .and_then(delegation_of)
+                .is_some_and(|delegation| {
+                    delegation.source == sent.sender
+                        && is_prompt_of(&delegation.input, &sent.prompt)
+                })
     })
 }
 
@@ -420,7 +489,7 @@ fn answer_of(turn: &Turn) -> Answer {
     };
     Answer {
         status,
-        text: turn.answer.clone(),
+        text: final_text_of(&turn.items),
     }
 }
 
