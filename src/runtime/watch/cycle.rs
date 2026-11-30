@@ -479,6 +479,8 @@ mod tests {
         // The chat registered with watch --sender.
         sender: Option<String>,
         now: Timestamp,
+        codex_read: Option<Value>,
+        codex_item_pages: BTreeMap<&'static str, Value>,
         // A worker in T3 Code as t3 thread show prints it.
         t3_thread: Value,
         t3_messages: Vec<Value>,
@@ -797,6 +799,67 @@ mod tests {
     mod lost_message {
         use super::*;
 
+        #[rstest::rstest]
+        #[case::answered(Some("reviewer"), false)]
+        #[case::undelivered(Some("another-sender"), true)]
+        #[case::incomplete_read(None, false)]
+        fn resend_requires_a_complete_read_without_the_notification(
+            #[case] source: Option<&str>,
+            #[case] resent: bool,
+        ) {
+            let fixture = Fixture::new(json!({}), Read::Again, "worker");
+            fixture.update(|world| world.summary.mergeable = "CONFLICTING".to_owned());
+            fixture.cycle();
+            assert_eq!(fixture.sent().len(), 1);
+            let prompt = fixture.prompt(0);
+            assert!(prompt.contains("コンフリクト"));
+
+            fixture.later(10);
+            fixture.update(|world| {
+                let mut recent = vec![json!({ "type": "reasoning" }); 31];
+                recent.push(json!({
+                    "type": "agentMessage", "phase": "final_answer", "text": "コンフリクトを解消した",
+                }));
+                world.codex_read = Some(json!({
+                    "thread": { "id": "worker", "status": { "type": "idle" } },
+                    "turns": [{
+                        "id": "conflict-turn", "status": "completed",
+                        "startedAt": at(NOON).as_second(), "completedAt": world.now.as_second(),
+                        "items": recent, "nextItemCursor": "older-items",
+                    }],
+                }));
+                world.codex_item_pages.insert("older-items", json!({
+                    "threadId": "worker", "turnId": "conflict-turn",
+                    "items": vec![json!({ "type": "reasoning" }); 74],
+                    "nextItemCursor": "first-item",
+                }));
+                if let Some(source) = source {
+                    world.codex_item_pages.insert("first-item", json!({
+                        "threadId": "worker", "turnId": "conflict-turn",
+                        "items": [{
+                            "type": "functionCallOutput", "name": "send_message_to_thread",
+                            "output": {
+                                "text": format!("<codex_delegation><source_thread_id>{source}</source_thread_id><input>{prompt}</input></codex_delegation>"),
+                            },
+                        }],
+                        "nextItemCursor": null,
+                    }));
+                }
+            });
+
+            fixture.cycle();
+
+            assert_eq!(fixture.sent().len(), 1 + usize::from(resent));
+            assert_eq!(fixture.logged("answer_not_seen").len(), usize::from(resent));
+            assert_eq!(
+                fixture.state().delivered.is_none(),
+                source == Some("reviewer")
+            );
+            if resent {
+                assert_eq!(fixture.prompt(1), prompt);
+            }
+        }
+
         #[test]
         fn message_an_idle_worker_never_started_is_told_once_and_sent_again_after_quiet_hours() {
             let fixture = Fixture::new(
@@ -980,6 +1043,8 @@ mod tests {
                     send_outcome: "done",
                     sender: Some("reviewer".to_owned()),
                     now: at(NOON),
+                    codex_read: None,
+                    codex_item_pages: BTreeMap::new(),
                     t3_thread: t3_thread(json!({})),
                     t3_messages: Vec::new(),
                 }),
@@ -1093,7 +1158,6 @@ mod tests {
             }
         }
 
-        // The owner's last turn ended long before noon, so the worker never reads as busy.
         fn call_app(
             &self,
             caller: &str,
@@ -1101,16 +1165,31 @@ mod tests {
             arguments: &Map<String, Value>,
         ) -> Map<String, Value> {
             if tool == "read_thread" {
-                let noon = at(NOON).as_second();
-                let read = json!({
-                    "thread": { "id": arguments["threadId"], "status": { "type": "idle" } },
-                    "turns": [{
-                        "status": "completed",
-                        "startedAt": noon - 3600,
-                        "completedAt": noon - 3500,
-                        "items": [{ "type": "userMessage", "content": [{ "type": "text", "text": "go" }] }],
-                    }],
-                });
+                let world = self.world.borrow();
+                let item_page = arguments.get("itemCursor").and_then(Value::as_str);
+                let read = if let Some(cursor) = item_page {
+                    assert!(arguments.get("cursor").is_none());
+                    assert_eq!(arguments["includeOutputs"], true);
+                    let Some(page) = world.codex_item_pages.get(cursor) else {
+                        return object(
+                            json!({ "outcome": "rejected", "message": "item page unavailable" }),
+                        );
+                    };
+                    page.clone()
+                } else if let Some(read) = &world.codex_read {
+                    read.clone()
+                } else {
+                    let noon = at(NOON).as_second();
+                    json!({
+                        "thread": { "id": arguments["threadId"], "status": { "type": "idle" } },
+                        "turns": [{
+                            "status": "completed",
+                            "startedAt": noon - 3600,
+                            "completedAt": noon - 3500,
+                            "items": [{ "type": "userMessage", "content": [{ "type": "text", "text": "go" }] }],
+                        }],
+                    })
+                };
                 return object(json!({
                     "outcome": "done",
                     "result": { "content": [{ "type": "text", "text": read.to_string() }] },
