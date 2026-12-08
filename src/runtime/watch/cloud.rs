@@ -143,7 +143,7 @@ fn poll(
 struct Turn {
     id: String,
     status: String,
-    started_at: Option<i64>,
+    started_at: Option<f64>,
     items: Vec<Value>,
     next_item_cursor: Option<String>,
 }
@@ -188,9 +188,10 @@ fn scan(
                     if let Some(pr) = created_pr(item)
                         && config.account_for(&pr.pr.repo).is_some()
                     {
-                        let at = Timestamp::from_second(
+                        let at = jiff::SignedDuration::try_from_secs_f64(
                             turn.started_at.ok_or("missing creation turn time")?,
                         )
+                        .and_then(Timestamp::from_duration)
                         .map_err(|_| "invalid creation turn time")?;
                         let link = PrLink {
                             pr: pr.pr,

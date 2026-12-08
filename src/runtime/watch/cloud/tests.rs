@@ -56,7 +56,7 @@ fn interrupted_scan_replays_without_overwriting_a_handoff() {
     let cfg = serde_json::from_value(json!({"repositories":{"demo/repo":{"account":"owner"}}}))
         .expect("config");
     let page = json!({"thread":{"id":WORKER,"hostId":"durable"},"page":{"hasMore":true,"nextCursor":"prev"},
-      "turns":[{"id":"t1","status":"completed","startedAt":1_451_606_400,"items":[],"nextItemCursor":"items"}]});
+      "turns":[{"id":"t1","status":"completed","startedAt":1_451_606_400.5,"items":[],"nextItemCursor":"items"}]});
     let item = json!({"threadId":WORKER,"turnId":"t1","items":[command("gh pr create")],"nextItemCursor":null});
     let end =
         json!({"thread":{"id":WORKER,"hostId":"durable"},"page":{"hasMore":false},"turns":[]});
