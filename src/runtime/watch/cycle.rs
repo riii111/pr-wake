@@ -53,7 +53,21 @@ struct Tracked {
 const RETRY: Duration = Duration::from_secs(60);
 
 // Runs until a stop request, an end, or a replaced program.
-pub(crate) fn watch_forever(watch: Watch<'_>) -> Result<(), Failure> {
+pub(crate) fn watch_forever(
+    watch: Watch<'_>,
+    discover: impl FnOnce() + Send,
+) -> Result<(), Failure> {
+    let _lock = acquire_lock(&watch.cycle.paths.state)?;
+    let stop = watch.stop;
+    std::thread::scope(|scope| {
+        scope.spawn(discover);
+        let result = watch_locked(watch);
+        stop.request();
+        result
+    })
+}
+
+fn watch_locked(watch: Watch<'_>) -> Result<(), Failure> {
     let Watch {
         mut cycle,
         stop,
@@ -61,7 +75,6 @@ pub(crate) fn watch_forever(watch: Watch<'_>) -> Result<(), Failure> {
         replaced,
         ended,
     } = watch;
-    let _lock = acquire_lock(&cycle.paths.state)?;
     cycle
         .log
         .write(Entry::new("started").with("pid", process::id()));
@@ -1128,23 +1141,26 @@ mod tests {
             let mut github = FakeGitHub(self);
             let mut workers = self.workers();
             let now = || self.world.borrow().now.to_zoned_datetime(TimeZone::UTC);
-            watch_forever(Watch {
-                cycle: CycleDeps {
-                    paths: &self.paths,
-                    github: &mut github,
-                    workers: &mut workers,
-                    now: &now,
-                    log: &self.logs,
-                    notify: &|subtitle, message| {
-                        self.notify(subtitle, message);
-                        Ok(())
+            watch_forever(
+                Watch {
+                    cycle: CycleDeps {
+                        paths: &self.paths,
+                        github: &mut github,
+                        workers: &mut workers,
+                        now: &now,
+                        log: &self.logs,
+                        notify: &|subtitle, message| {
+                            self.notify(subtitle, message);
+                            Ok(())
+                        },
                     },
+                    stop,
+                    pause,
+                    replaced,
+                    ended: &|| None,
                 },
-                stop,
-                pause,
-                replaced,
-                ended: &|| None,
-            })
+                || {},
+            )
         }
 
         fn notify(&self, subtitle: &str, message: &str) {

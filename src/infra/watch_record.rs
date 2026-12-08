@@ -82,19 +82,30 @@ pub(crate) fn load_link(root: &Path, pr: &PrRef) -> Result<Option<PrLink>, Recor
 }
 
 pub(crate) fn record_link(root: &Path, link: &PrLink) -> Result<(), RecordError> {
-    let stored = StoredLink {
+    // The running watch alone writes a PR's state and notices the new chat itself, so only the link is written.
+    record::save_json(
+        &pr_directory(root, &link.pr).join(LINK),
+        &stored_link(link),
+        JsonLayout::OneSpace,
+    )
+}
+
+pub(crate) fn discover_link(root: &Path, link: &PrLink) -> Result<bool, RecordError> {
+    record::save_new_json(
+        &pr_directory(root, &link.pr).join(LINK),
+        &stored_link(link),
+        JsonLayout::OneSpace,
+    )
+}
+
+fn stored_link(link: &PrLink) -> StoredLink {
+    StoredLink {
         repo: link.pr.repo.clone(),
         number: link.pr.number,
         url: link.url.clone(),
         worker: link.worker.clone(),
         linked_at: link.linked_at,
-    };
-    // The running watch alone writes a PR's state and notices the new chat itself, so only the link is written.
-    record::save_json(
-        &pr_directory(root, &link.pr).join(LINK),
-        &stored,
-        JsonLayout::OneSpace,
-    )
+    }
 }
 
 pub(crate) fn record_sender(root: &Path, thread: &str, at: &str) -> Result<(), RecordError> {

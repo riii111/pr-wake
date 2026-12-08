@@ -28,6 +28,8 @@ pub(crate) struct Sent {
 // A worker in T3 Code is linked with this before its thread, so a link tells which app reaches it.
 pub(crate) const T3_WORKER: &str = "t3:";
 
+pub(crate) const CLOUD_WORKER: &str = "cloud:";
+
 // The t3 CLI sends as the person using T3 Code, so every message to a T3 Code worker is recorded as from it.
 pub(crate) const T3_SENDER: &str = "t3";
 

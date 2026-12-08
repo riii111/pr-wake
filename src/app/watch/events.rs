@@ -31,8 +31,14 @@ pub(crate) fn next_events(
     owner: &str,
     config: &WatchConfig,
 ) -> Found {
-    // Starting the watch must not send what the owner already handled, so the first read takes it all as seen.
-    if state.summary.is_none() {
+    // Discovery recovers the creation of a Cloud PR and may already be behind its first review.
+    // Starting the watch manually must not send what the owner already handled, so the first read takes it all as seen.
+    if state.summary.is_none()
+        && !state
+            .worker
+            .as_deref()
+            .is_some_and(|id| id.starts_with(super::worker::CLOUD_WORKER))
+    {
         return baseline(detail, &config.review_bots);
     }
 
@@ -651,6 +657,28 @@ mod tests {
             );
             assert_eq!(again.events, []);
         }
+    }
+
+    #[test]
+    fn first_cloud_read_recovers_an_approval_received_before_discovery() {
+        let review = PrComment {
+            kind: ItemKind::Review,
+            approved: true,
+            body: String::new(),
+            ..comment(7, "2026-10-23T11:00:00Z")
+        };
+        let state = WatchState {
+            worker: Some("cloud:worker".to_owned()),
+            ..WatchState::default()
+        };
+        let result = next_events(
+            &detail(vec![review]),
+            &state,
+            linked_at(),
+            "owner",
+            &config(),
+        );
+        assert_eq!(finding_ids(&result.events), ["inline:7"]);
     }
 
     fn linked_at() -> Timestamp {

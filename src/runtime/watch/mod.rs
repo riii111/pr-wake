@@ -1,3 +1,4 @@
+mod cloud;
 mod cycle;
 mod log;
 
@@ -255,6 +256,17 @@ fn daemon(env: Env<'_>, paths: &WatchPaths) -> Result<(), Failure> {
 
     let unsupported = RefCell::new(None);
     let call = |caller: &str, tool: &str, arguments: &Map<String, Value>| {
+        if arguments.get("hostId").and_then(Value::as_str) == Some("durable")
+            && !arguments
+                .get("threadId")
+                .and_then(Value::as_str)
+                .is_some_and(|worker| cloud::allows(worker, &stop))
+        {
+            return Map::from_iter([
+                ("outcome".into(), "not_sent".into()),
+                ("message".into(), "Cloud worker is not registered".into()),
+            ]);
+        }
         bridge.call(caller, tool, arguments)
     };
     let mut workers = AppWorkers {
@@ -271,24 +283,34 @@ fn daemon(env: Env<'_>, paths: &WatchPaths) -> Result<(), Failure> {
         .as_ref()
         .map(|program| move || program.is_replaced());
 
-    cycle::watch_forever(Watch {
-        cycle: CycleDeps {
-            paths,
-            github: &mut github,
-            workers: &mut workers,
-            now: &ZonedDateTime::now,
-            log: &log,
-            notify: &|subtitle, message| {
-                alerter::notify_outcome(&run_tool, Path::new(OSASCRIPT), subtitle, message, &stop)
+    let cloud_socket = socket_of(env);
+    cycle::watch_forever(
+        Watch {
+            cycle: CycleDeps {
+                paths,
+                github: &mut github,
+                workers: &mut workers,
+                now: &ZonedDateTime::now,
+                log: &log,
+                notify: &|subtitle, message| {
+                    alerter::notify_outcome(
+                        &run_tool,
+                        Path::new(OSASCRIPT),
+                        subtitle,
+                        message,
+                        &stop,
+                    )
+                },
             },
+            stop: &stop,
+            pause: &mut |wait| pause(&stop, wait),
+            replaced: replaced
+                .as_ref()
+                .map(|replaced| replaced as &dyn Fn() -> bool),
+            ended: &|| ended_by(&unsupported),
         },
-        stop: &stop,
-        pause: &mut |wait| pause(&stop, wait),
-        replaced: replaced
-            .as_ref()
-            .map(|replaced| replaced as &dyn Fn() -> bool),
-        ended: &|| ended_by(&unsupported),
-    })
+        || cloud::run(paths, cloud_socket, &stop),
+    )
 }
 
 fn watched_call<'call>(
@@ -1252,20 +1274,23 @@ mod tests {
         let now = || noon();
         let stop = StopRequest::default();
 
-        let ended = cycle::watch_forever(Watch {
-            cycle: CycleDeps {
-                paths: &records.paths,
-                github: &mut github,
-                workers: &mut workers,
-                now: &now,
-                log: &log,
-                notify: &|_, _| Ok(()),
+        let ended = cycle::watch_forever(
+            Watch {
+                cycle: CycleDeps {
+                    paths: &records.paths,
+                    github: &mut github,
+                    workers: &mut workers,
+                    now: &now,
+                    log: &log,
+                    notify: &|_, _| Ok(()),
+                },
+                stop: &stop,
+                pause: &mut |_| {},
+                replaced: None,
+                ended: &|| ended_by(&unsupported),
             },
-            stop: &stop,
-            pause: &mut |_| {},
-            replaced: None,
-            ended: &|| ended_by(&unsupported),
-        });
+            || {},
+        );
 
         assert!(
             matches!(&ended, Err(Failure::Refused(reason)) if reason == "cannot use the harnexus call socket: old bridge"),
