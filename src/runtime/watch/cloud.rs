@@ -278,7 +278,11 @@ fn created_pr(item: &Value) -> Option<pr::GithubPr> {
         return None;
     }
     let mut url = None;
-    for line in item["output"]["text"].as_str()?.trim().lines() {
+    let output = match item.get("output") {
+        Some(output) => output.get("text")?.as_str()?,
+        None => item.get("aggregatedOutput")?.as_str()?,
+    };
+    for line in output.trim().lines() {
         if line.is_empty()
             || line.starts_with("hint:")
             || line.starts_with("    gh event listen ")

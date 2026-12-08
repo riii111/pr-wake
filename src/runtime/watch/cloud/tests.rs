@@ -35,6 +35,16 @@ fn registry_excludes_pending_reservations_and_never_creates_a_database() {
 fn only_a_successful_direct_create_counts() {
     let direct = command("/bin/bash -lc 'gh pr create --draft --title \"one; two\"'");
     assert_eq!(created_pr(&direct).expect("created PR").url, URL);
+    let mut protocol_item = direct.clone();
+    protocol_item
+        .as_object_mut()
+        .expect("item")
+        .remove("output");
+    protocol_item["aggregatedOutput"] = json!(URL);
+    assert_eq!(
+        created_pr(&protocol_item).expect("protocol output").url,
+        URL
+    );
     for (key, value) in [
         ("type", json!("agentMessage")),
         ("exitCode", json!(1)),
