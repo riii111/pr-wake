@@ -426,6 +426,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "sha2",
+ "shell-words",
  "tempfile",
  "terminal_size",
  "unicode-segmentation",
@@ -621,6 +622,12 @@ dependencies = [
  "cpufeatures",
  "digest",
 ]
+
+[[package]]
+name = "shell-words"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc6fe69c597f9c37bfeeeeeb33da3530379845f10be461a66d16d03eca2ded77"
 
 [[package]]
 name = "similar"

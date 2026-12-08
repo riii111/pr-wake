@@ -174,7 +174,9 @@ impl<'app> CodexWorkers<'app> {
             let read = self.read(caller, thread, ReadPage::Items(&cursor))?;
             let page: ItemPage =
                 serde_json::from_value(Value::Object(read)).map_err(|_| ReadError::Unknown)?;
-            if page.thread_id != thread || page.turn_id != id {
+            if page.thread_id != thread.strip_prefix(worker::CLOUD_WORKER).unwrap_or(thread)
+                || page.turn_id != id
+            {
                 return Err(ReadError::Unknown);
             }
             pages.push(page.items);
@@ -216,6 +218,7 @@ impl<'app> CodexWorkers<'app> {
                 arguments.insert("itemCursor".to_owned(), Value::from(cursor));
             }
         }
+        cloud_target(thread, &mut arguments);
         let answer = (self.call)(caller, "read_thread", arguments);
         read_json(&answer)
     }
@@ -248,10 +251,11 @@ impl Workers for CodexWorkers<'_> {
     }
 
     fn send(&mut self, sender: &str, worker: &str, prompt: &str) -> Sent {
-        let arguments = Map::from_iter([
+        let mut arguments = Map::from_iter([
             ("threadId".to_owned(), Value::from(worker)),
             ("prompt".to_owned(), Value::from(prompt)),
         ]);
+        cloud_target(worker, &mut arguments);
         let detail = (self.call)(sender, "send_message_to_thread", arguments);
         let reported = js_string(detail.get("outcome"));
         let outcome = if reported == "done" {
@@ -286,6 +290,13 @@ fn read_json(answer: &Map<String, Value>) -> Result<Map<String, Value>, ReadErro
     serde_json::from_str(&text).map_err(|_| ReadError::Unknown)
 }
 
+fn cloud_target(worker: &str, arguments: &mut Map<String, Value>) {
+    if let Some(thread) = worker.strip_prefix(worker::CLOUD_WORKER) {
+        arguments.insert("threadId".to_owned(), thread.into());
+        arguments.insert("hostId".to_owned(), "durable".into());
+    }
+}
+
 fn page_of(read: &Map<String, Value>) -> Result<Page, ReadError> {
     let thread = read
         .get("thread")
@@ -317,7 +328,7 @@ fn page_of(read: &Map<String, Value>) -> Result<Page, ReadError> {
     })
 }
 
-pub(super) fn result_text(answer: &Map<String, Value>) -> String {
+pub(crate) fn result_text(answer: &Map<String, Value>) -> String {
     let content = answer
         .get("result")
         .and_then(Value::as_object)
