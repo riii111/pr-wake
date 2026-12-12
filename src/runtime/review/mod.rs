@@ -1728,8 +1728,8 @@ mod tests {
         });
         let bridge = Bridge::new(Ok(path), CallTimeouts::STANDARD, StopRequest::default());
         let delivery = send_to_chat(&bridge, "sender", "review-chat", "review again");
-        let calls = server.join().expect("bridge ended");
         assert!(matches!(delivery, Delivery::Sent));
+        let calls = server.join().expect("bridge ended");
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0]["tool"], "send_message_to_thread");
         assert_eq!(calls[0]["arguments"]["threadId"], "review-chat");
