@@ -489,6 +489,8 @@ mod tests {
         comments: Vec<PrComment>,
         detail_fails: bool,
         send_outcome: &'static str,
+        autonomous: Vec<String>,
+        origin_unavailable: bool,
         // The chat registered with watch --sender.
         sender: Option<String>,
         now: Timestamp,
@@ -916,6 +918,36 @@ mod tests {
         use super::*;
 
         #[test]
+        fn legacy_link_and_handoff_do_not_send_to_autonomous_workers() {
+            let fixture = Fixture::new(json!({}), Read::Again, "worker");
+            fixture.update(|world| {
+                world.comments = vec![comment()];
+                world.autonomous = vec!["worker".into(), "next".into()];
+            });
+            fixture.cycle();
+            assert!(fixture.sent().is_empty());
+            assert_ne!(fixture.state().pending, []);
+
+            fixture.link_to("next");
+            fixture.later(1);
+            fixture.cycle();
+            assert!(fixture.sent().is_empty());
+            assert_ne!(fixture.state().pending, []);
+
+            fixture.update(|world| world.origin_unavailable = true);
+            fixture.link_to("manual");
+            fixture.later(1);
+            fixture.cycle();
+            assert!(fixture.sent().is_empty());
+
+            fixture.update(|world| world.origin_unavailable = false);
+            fixture.later(1);
+            fixture.cycle();
+            assert_eq!(fixture.sent().len(), 1);
+            assert_eq!(fixture.sent()[0].thread, "manual");
+        }
+
+        #[test]
         fn halted_pr_goes_to_the_chat_that_takes_it_with_what_it_still_had_to_send() {
             let fixture = Fixture::new(json!({}), Read::Again, "worker");
             fixture.update(|world| {
@@ -1061,6 +1093,8 @@ mod tests {
                     comments: Vec::new(),
                     detail_fails: false,
                     send_outcome: "done",
+                    autonomous: Vec::new(),
+                    origin_unavailable: false,
                     sender: Some("reviewer".to_owned()),
                     now: at(NOON),
                     codex_read: None,
@@ -1171,8 +1205,19 @@ mod tests {
 
         // The real workers of both apps, with the app and the t3 CLI answering from the world.
         fn workers(&self) -> AppWorkers<CodexWorkers<'_>, T3Workers<'_>> {
-            let call: CallApp<'_> =
-                Box::new(|caller, tool, arguments| self.call_app(caller, tool, &arguments));
+            let call: CallApp<'_> = Box::new(|caller, tool, arguments| {
+                let origin = |worker: &str| {
+                    let world = self.world.borrow();
+                    if world.origin_unavailable {
+                        return Err("unavailable".into());
+                    }
+                    Ok(json!({"threadId": worker, "delegated": world.autonomous.iter().any(|id| id == worker)}).to_string().into_bytes())
+                };
+                super::super::autonomy::guarded_call(tool, &arguments, &origin, || {
+                    self.call_app(caller, tool, &arguments)
+                })
+                .unwrap_or_else(|_| object(json!({"outcome": "not_sent"})))
+            });
             AppWorkers {
                 codex: CodexWorkers::new(call, Box::new(|| Ok(self.world.borrow().sender.clone()))),
                 t3: T3Workers::new(Box::new(|arguments, input, _| {

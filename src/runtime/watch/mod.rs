@@ -1,3 +1,4 @@
+mod autonomy;
 mod cloud;
 mod cycle;
 mod log;
@@ -36,7 +37,7 @@ use crate::{
     },
     infra::{
         alerter,
-        command::{ExternalCommand, run_tool},
+        command::{ExternalCommand, ToolCall, run_tool},
         gh::GhApi,
         harnexus::{Bridge, CallApp, CallTimeouts, CodexWorkers, call_socket_path},
         record::{BaseDirectories, RecordError, RecordErrorKind},
@@ -256,6 +257,7 @@ fn daemon(env: Env<'_>, paths: &WatchPaths) -> Result<(), Failure> {
 
     let unsupported = RefCell::new(None);
     let call = |caller: &str, tool: &str, arguments: &Map<String, Value>| {
+        let origin = |thread: &str| origin_of(env, thread, &stop);
         if arguments.get("hostId").and_then(Value::as_str) == Some("durable")
             && !arguments
                 .get("threadId")
@@ -267,7 +269,26 @@ fn daemon(env: Env<'_>, paths: &WatchPaths) -> Result<(), Failure> {
                 ("message".into(), "Cloud worker is not registered".into()),
             ]);
         }
-        bridge.call(caller, tool, arguments)
+        match autonomy::guarded_call(tool, arguments, &origin, || {
+            bridge.call(caller, tool, arguments)
+        }) {
+            Ok(answer) => answer,
+            Err(reason) => {
+                let worker = arguments
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                log.write(
+                    Entry::new("autonomy_send_blocked")
+                        .with("worker", worker)
+                        .with("reason", reason),
+                );
+                Map::from_iter([
+                    ("outcome".into(), "not_sent".into()),
+                    ("message".into(), reason.into()),
+                ])
+            }
+        }
     };
     let mut workers = AppWorkers {
         codex: CodexWorkers::new(
@@ -311,6 +332,18 @@ fn daemon(env: Env<'_>, paths: &WatchPaths) -> Result<(), Failure> {
         },
         || cloud::run(paths, cloud_socket, &stop),
     )
+}
+
+fn origin_of(env: Env<'_>, thread: &str, stop: &StopRequest) -> Result<Vec<u8>, String> {
+    let binary = find_on_path("harnexus", env("PATH").as_deref())
+        .or_else(|| home_of(env).map(|home| home.join(".local/bin/harnexus")))
+        .ok_or("home directory is unknown")?;
+    run_tool(&ToolCall {
+        program: &binary,
+        arguments: vec!["autonomy".into(), "origin".into(), thread.into()],
+        timeout: Duration::from_secs(5),
+        stop,
+    })
 }
 
 fn watched_call<'call>(
