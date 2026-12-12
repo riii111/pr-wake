@@ -1697,6 +1697,44 @@ mod tests {
         assert!(reason.contains("not_sent: no socket"), "{reason}");
     }
 
+    #[test]
+    fn linked_review_uses_the_existing_bridge_send_operation() {
+        use serde_json::json;
+        use std::{
+            io::{BufRead, BufReader, Write},
+            os::unix::net::UnixListener,
+            thread,
+        };
+
+        let directory = tempfile::tempdir().expect("create a directory");
+        let path = directory.path().join("call.sock");
+        let listener = UnixListener::bind(&path).expect("listen on socket");
+        let server = thread::spawn(move || {
+            let mut calls = Vec::new();
+            for stream in listener.incoming().take(2) {
+                let mut reader = BufReader::new(stream.expect("accept connection"));
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("read request");
+                let request: Value = serde_json::from_str(&line).expect("parse request");
+                let response = if request["query"] == "capabilities" {
+                    json!({"version": 1, "outcome": "done", "operations": ["send_message_to_thread"]})
+                } else {
+                    calls.push(request);
+                    json!({"version": 1, "outcome": "done"})
+                };
+                writeln!(reader.into_inner(), "{response}").expect("write response");
+            }
+            calls
+        });
+        let bridge = Bridge::new(Ok(path), CallTimeouts::STANDARD, StopRequest::default());
+        let delivery = send_to_chat(&bridge, "sender", "review-chat", "review again");
+        let calls = server.join().expect("bridge ended");
+        assert!(matches!(delivery, Delivery::Sent));
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["tool"], "send_message_to_thread");
+        assert_eq!(calls[0]["arguments"]["threadId"], "review-chat");
+    }
+
     impl ReviewHome {
         fn new() -> Self {
             let directory = tempfile::tempdir().expect("create a home");

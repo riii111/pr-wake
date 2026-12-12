@@ -138,7 +138,11 @@ impl Bridge {
         };
         if !operations.iter().any(|operation| operation == tool) {
             return outcome(
-                "unsupported",
+                if tool == "send_to_ordinary_thread" {
+                    "not_sent"
+                } else {
+                    "unsupported"
+                },
                 &format!("the harnexus bridge does not offer {tool}"),
             );
         }
@@ -339,6 +343,26 @@ mod tests {
             (answer["outcome"].clone(), bridge.lines().len()),
             (json!("unsupported"), 1)
         );
+    }
+
+    #[test]
+    fn old_bridge_accepts_review_send_but_keeps_guarded_watch_send_unsent() {
+        let bridge = v1_bridge(|_| Some(json!({"outcome": "done"})));
+        let client = client(&bridge, QUICK);
+        let args = arguments(json!({"threadId": "worker", "prompt": "hello"}));
+
+        let review = client.call("sender", "send_message_to_thread", &args);
+        let watch = client.call("sender", "send_to_ordinary_thread", &args);
+
+        assert_eq!(review["outcome"], "done");
+        assert_eq!(watch["outcome"], "not_sent");
+        let sent = bridge
+            .lines()
+            .into_iter()
+            .filter(|line| line.get("tool").is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["tool"], "send_message_to_thread");
     }
 
     #[test]

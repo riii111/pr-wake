@@ -1221,8 +1221,13 @@ mod tests {
 
         // The real workers of both apps, with the app and the t3 CLI answering from the world.
         fn workers(&self) -> AppWorkers<CodexWorkers<'_>, T3Workers<'_>> {
-            let call: CallApp<'_> =
-                Box::new(|caller, tool, arguments| self.call_app(caller, tool, &arguments));
+            let call: CallApp<'_> = Box::new(|caller, tool, arguments| {
+                self.call_app(
+                    caller,
+                    super::super::watch_tool(tool, &arguments),
+                    &arguments,
+                )
+            });
             AppWorkers {
                 codex: CodexWorkers::new(call, Box::new(|| Ok(self.world.borrow().sender.clone()))),
                 t3: T3Workers::new(Box::new(|arguments, input, _| {
