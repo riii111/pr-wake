@@ -319,6 +319,7 @@ fn watched_call<'call>(
     log: &'call dyn Log,
 ) -> CallApp<'call> {
     Box::new(move |caller, tool, arguments| {
+        let tool = watch_tool(tool, &arguments);
         let answer = call(caller, tool, &arguments);
         // A bridge replaced by an older one ends the watch between cycles, as at start; a closed app only waits.
         let refused = answer
@@ -335,6 +336,14 @@ fn watched_call<'call>(
         }
         answer
     })
+}
+
+fn watch_tool<'a>(tool: &'a str, arguments: &Map<String, Value>) -> &'a str {
+    if tool == "send_message_to_thread" && arguments.get("hostId").is_none() {
+        "send_to_ordinary_thread"
+    } else {
+        tool
+    }
 }
 
 fn ended_by(unsupported: &RefCell<Option<String>>) -> Option<String> {
@@ -1312,6 +1321,37 @@ mod tests {
             1
         );
         assert_eq!(events.last(), Some(&"ended_watch"));
+    }
+
+    #[test]
+    fn watch_guards_local_sends_but_not_cloud_or_other_operations() {
+        let unsupported = RefCell::new(None);
+        let log = Recorded::default();
+        let calls = RefCell::new(Vec::new());
+        let bridge = |_: &str, tool: &str, arguments: &Map<String, Value>| {
+            calls
+                .borrow_mut()
+                .push((tool.to_owned(), arguments.clone()));
+            Map::from_iter([("outcome".to_owned(), json!("done"))])
+        };
+        let mut call = watched_call(&bridge, &unsupported, &log);
+        let mut workers = CodexWorkers::new(call, Box::new(|| Ok(None)));
+        workers.send("sender", "local", "hello");
+        workers.send("sender", "cloud:remote", "hello");
+        call = watched_call(&bridge, &unsupported, &log);
+        call("sender", "read_thread", Map::new());
+        let calls = calls.borrow();
+        assert_eq!(calls[0].0, "send_to_ordinary_thread");
+        assert_eq!(
+            calls[0].1,
+            Map::from_iter([
+                ("threadId".into(), json!("local")),
+                ("prompt".into(), json!("hello"))
+            ])
+        );
+        assert_eq!(calls[1].0, "send_message_to_thread");
+        assert_eq!(calls[1].1.get("hostId"), Some(&json!("durable")));
+        assert_eq!(calls[2].0, "read_thread");
     }
 
     #[test]
