@@ -256,7 +256,12 @@ impl Workers for CodexWorkers<'_> {
             ("prompt".to_owned(), Value::from(prompt)),
         ]);
         cloud_target(worker, &mut arguments);
-        let detail = (self.call)(sender, "send_message_to_thread", arguments);
+        let tool = if worker.starts_with(worker::CLOUD_WORKER) {
+            "send_message_to_thread"
+        } else {
+            "send_to_ordinary_thread"
+        };
+        let detail = (self.call)(sender, tool, arguments);
         let reported = js_string(detail.get("outcome"));
         let outcome = if reported == "done" {
             SendOutcome::Done
@@ -733,6 +738,38 @@ mod tests {
                 outcome: expected,
                 reported: outcome.to_owned(),
             }
+        );
+    }
+
+    #[test]
+    fn local_and_cloud_sends_use_their_own_bridge_operations() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let recorded = Rc::clone(&calls);
+        let mut workers = CodexWorkers::new(
+            Box::new(move |sender, tool, arguments| {
+                recorded
+                    .borrow_mut()
+                    .push((sender.to_owned(), tool.to_owned(), arguments));
+                object(json!({"outcome": "done"}))
+            }),
+            no_sender(),
+        );
+        workers.send("sender", "worker", "local");
+        workers.send("sender", "cloud:worker", "cloud");
+        assert_eq!(
+            *calls.borrow(),
+            vec![
+                (
+                    "sender".into(),
+                    "send_to_ordinary_thread".into(),
+                    object(json!({"threadId":"worker", "prompt":"local"}))
+                ),
+                (
+                    "sender".into(),
+                    "send_message_to_thread".into(),
+                    object(json!({"threadId":"worker", "prompt":"cloud", "hostId":"durable"}))
+                ),
+            ]
         );
     }
 

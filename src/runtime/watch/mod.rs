@@ -1,4 +1,3 @@
-mod autonomy;
 mod cloud;
 mod cycle;
 mod log;
@@ -37,7 +36,7 @@ use crate::{
     },
     infra::{
         alerter,
-        command::{ExternalCommand, ToolCall, run_tool},
+        command::{ExternalCommand, run_tool},
         gh::GhApi,
         harnexus::{Bridge, CallApp, CallTimeouts, CodexWorkers, call_socket_path},
         record::{BaseDirectories, RecordError, RecordErrorKind},
@@ -257,7 +256,6 @@ fn daemon(env: Env<'_>, paths: &WatchPaths) -> Result<(), Failure> {
 
     let unsupported = RefCell::new(None);
     let call = |caller: &str, tool: &str, arguments: &Map<String, Value>| {
-        let origin = |thread: &str| origin_of(env, thread, &stop);
         if arguments.get("hostId").and_then(Value::as_str) == Some("durable")
             && !arguments
                 .get("threadId")
@@ -269,26 +267,7 @@ fn daemon(env: Env<'_>, paths: &WatchPaths) -> Result<(), Failure> {
                 ("message".into(), "Cloud worker is not registered".into()),
             ]);
         }
-        match autonomy::guarded_call(tool, arguments, &origin, || {
-            bridge.call(caller, tool, arguments)
-        }) {
-            Ok(answer) => answer,
-            Err(reason) => {
-                let worker = arguments
-                    .get("threadId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                log.write(
-                    Entry::new("autonomy_send_blocked")
-                        .with("worker", worker)
-                        .with("reason", reason),
-                );
-                Map::from_iter([
-                    ("outcome".into(), "not_sent".into()),
-                    ("message".into(), reason.into()),
-                ])
-            }
-        }
+        bridge.call(caller, tool, arguments)
     };
     let mut workers = AppWorkers {
         codex: CodexWorkers::new(
@@ -334,18 +313,6 @@ fn daemon(env: Env<'_>, paths: &WatchPaths) -> Result<(), Failure> {
     )
 }
 
-fn origin_of(env: Env<'_>, thread: &str, stop: &StopRequest) -> Result<Vec<u8>, String> {
-    let binary = find_on_path("harnexus", env("PATH").as_deref())
-        .or_else(|| home_of(env).map(|home| home.join(".local/bin/harnexus")))
-        .ok_or("home directory is unknown")?;
-    run_tool(&ToolCall {
-        program: &binary,
-        arguments: vec!["autonomy".into(), "origin".into(), thread.into()],
-        timeout: Duration::from_secs(5),
-        stop,
-    })
-}
-
 fn watched_call<'call>(
     call: &'call BridgeCall<'call>,
     unsupported: &'call RefCell<Option<String>>,
@@ -357,7 +324,13 @@ fn watched_call<'call>(
         let refused = answer
             .get("outcome")
             .is_some_and(|outcome| outcome == "unsupported");
-        if refused && unsupported.borrow().is_none() {
+        if refused
+            && tool == "send_to_ordinary_thread"
+            && answer.get("message").and_then(Value::as_str)
+                == Some("the harnexus bridge does not offer send_to_ordinary_thread")
+        {
+            log.write(Entry::new("ordinary_send_unsupported"));
+        } else if refused && unsupported.borrow().is_none() {
             let message = answer
                 .get("message")
                 .and_then(Value::as_str)
@@ -1345,6 +1318,25 @@ mod tests {
             1
         );
         assert_eq!(events.last(), Some(&"ended_watch"));
+    }
+
+    #[test]
+    fn missing_ordinary_send_does_not_stop_other_watch_routes() {
+        let unsupported = RefCell::new(None);
+        let log = Recorded::default();
+        let bridge = |_: &str, _: &str, _: &Map<String, Value>| {
+            Map::from_iter([
+                ("outcome".to_owned(), json!("unsupported")),
+                (
+                    "message".to_owned(),
+                    json!("the harnexus bridge does not offer send_to_ordinary_thread"),
+                ),
+            ])
+        };
+        let mut call = watched_call(&bridge, &unsupported, &log);
+        let response = call("sender", "send_to_ordinary_thread", Map::new());
+        assert_eq!(response["outcome"], "unsupported");
+        assert!(ended_by(&unsupported).is_none());
     }
 
     #[test]
