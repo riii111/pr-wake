@@ -10,7 +10,7 @@ use crate::infra::{
 const LABEL: &str = "Checking PR watch reply destination";
 const SUBCOMMAND: &str = " watch check-reply ";
 
-const REASON: &str = "このチャットは pr-wake の送信用です。pr-wake は回答をこのチャットから直接読むので、送信元へは返信せず、回答はこのチャットに書いてください。";
+const REASON: &str = "送信先のチャットは pr-wake の送信用です。pr-wake は回答をあなたのチャットから直接読むので、送信元へは返信せず、回答は自分のチャットに書いてください。";
 
 // Where the hook goes: Codex's own hooks and the user's Claude Code settings, which a harnexus Claude chat reads.
 pub(super) struct HookFiles<'path> {
@@ -26,8 +26,9 @@ pub(super) fn install(
     let watch_state = watch_state
         .to_str()
         .ok_or("the watch state path is not UTF-8")?;
+    // Ends well whatever the check does, so a broken or replaced program never refuses every chat's messages.
     let command = format!(
-        "{}{SUBCOMMAND}{}",
+        "{}{SUBCOMMAND}{} || true",
         hooks::quote(program),
         hooks::quote(watch_state)
     );
@@ -49,6 +50,10 @@ pub(super) fn install(
             is_ours: &is_ours,
         },
     )?;
+    // Without Claude Code there is no file to put it in, and none is made.
+    if !files.claude.parent().is_some_and(Path::is_dir) {
+        return Ok(());
+    }
     hooks::install(
         files.claude,
         &Handler {
@@ -79,19 +84,30 @@ pub(super) fn denial(
     }
     let links = watch_record::list_links(watch_state, &HashSet::new())
         .map_err(|error| error.to_string())?;
-    Ok(links
-        .iter()
-        .any(|link| link.worker == caller)
-        .then(|| hooks::denial(REASON)))
+    for link in links.iter().filter(|link| link.worker == caller) {
+        let state = watch_record::load_watch_state(watch_state, &link.pr)
+            .map_err(|error| error.to_string())?;
+        // Only while a message from the watch to this chat waits for its answer.
+        let awaiting = state.delivered.is_some() || state.halted.is_some();
+        if state.worker.as_deref() == Some(caller) && awaiting && !state.status.is_over() {
+            return Ok(Some(hooks::denial(REASON)));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
+    use rstest::rstest;
+    use serde_json::Map;
 
     use super::*;
     use crate::{
-        app::watch::pr::{PrLink, PrRef},
+        app::watch::{
+            pr::{PrLink, PrRef},
+            state::{Delivered, WatchState, WatchStatus},
+        },
         infra::record::{self, JsonLayout},
     };
 
@@ -118,7 +134,7 @@ mod tests {
         install(&files, "/new/pr-wake", &state).expect("reinstall hook");
 
         let command = format!(
-            "'/new/pr-wake' watch check-reply '{}/watcher'\\''s state'",
+            "'/new/pr-wake' watch check-reply '{}/watcher'\\''s state' || true",
             home.path().display()
         );
         let codex: Value = record::load_required_json(&codex).expect("read codex hooks");
@@ -174,10 +190,32 @@ mod tests {
     }
 
     #[test]
-    fn only_a_watched_worker_messaging_the_sender_is_refused() {
+    fn claude_settings_are_left_alone_without_claude_code() {
+        let home = tempfile::tempdir().expect("temporary home");
+        let codex = home.path().join(".codex/hooks.json");
+        let claude = home.path().join(".claude/settings.json");
+
+        install(
+            &HookFiles {
+                codex: &codex,
+                claude: &claude,
+            },
+            "/pr-wake",
+            home.path(),
+        )
+        .expect("install hook");
+
+        assert!(codex.exists());
+        assert!(!home.path().join(".claude").exists());
+    }
+
+    #[test]
+    fn worker_answering_a_watch_message_is_refused_only_toward_the_sender() {
         let state = tempfile::tempdir().expect("temporary state");
         let call = |target: &str| json!({"session_id": "claude-session", "tool_input": {"threadId": target}});
-        watch_record::record_link(state.path(), &link("worker")).expect("record link");
+        watch(state.path(), "worker", |state| {
+            state.delivered = Some(delivered());
+        });
         assert_eq!(
             denial(&call("sender"), Some("worker"), state.path()),
             Ok(None),
@@ -203,10 +241,38 @@ mod tests {
         }
     }
 
+    #[rstest]
+    #[case::answered(|_: &mut WatchState| {}, false)]
+    #[case::halted(|state: &mut WatchState| state.halted = Some(Map::new()), true)]
+    #[case::ended(|state: &mut WatchState| {
+        state.delivered = Some(delivered());
+        state.status = WatchStatus::Ended;
+    }, false)]
+    #[case::handed_over(|state: &mut WatchState| {
+        state.delivered = Some(delivered());
+        state.worker = Some("earlier".to_owned());
+    }, false)]
+    fn only_a_message_still_awaiting_its_answer_is_guarded(
+        #[case] change: fn(&mut WatchState),
+        #[case] refused: bool,
+    ) {
+        let state = tempfile::tempdir().expect("temporary state");
+        watch_record::record_sender(state.path(), "sender", "2026-11-26T00:00:00Z")
+            .expect("record sender");
+        watch(state.path(), "worker", change);
+        let call = json!({"tool_input": {"threadId": "sender"}});
+
+        let denied = denial(&call, Some("worker"), state.path()).expect("read the records");
+
+        assert_eq!(denied.is_some(), refused);
+    }
+
     #[test]
     fn codex_chat_is_named_by_its_session_without_the_variable() {
         let state = tempfile::tempdir().expect("temporary state");
-        watch_record::record_link(state.path(), &link("worker")).expect("record link");
+        watch(state.path(), "worker", |state| {
+            state.delivered = Some(delivered());
+        });
         watch_record::record_sender(state.path(), "sender", "2026-11-26T00:00:00Z")
             .expect("record sender");
         let call = json!({"session_id": "worker", "tool_input": {"threadId": "sender"}});
@@ -214,6 +280,30 @@ mod tests {
         let refused = denial(&call, None, state.path()).expect("read the records");
 
         assert!(refused.is_some());
+    }
+
+    // Links the worker and saves the PR's state as the watch would after `change`.
+    fn watch(root: &Path, worker: &str, change: impl FnOnce(&mut WatchState)) {
+        let link = link(worker);
+        watch_record::record_link(root, &link).expect("record link");
+        let mut state = WatchState {
+            worker: Some(worker.to_owned()),
+            ..WatchState::default()
+        };
+        change(&mut state);
+        watch_record::save_watch_state(root, &link.pr, &state).expect("save state");
+    }
+
+    fn delivered() -> Delivered {
+        Delivered {
+            at: Timestamp::UNIX_EPOCH,
+            sender: "sender".to_owned(),
+            prompt: "PR".to_owned(),
+            findings: Vec::new(),
+            follow_up: false,
+            events: Vec::new(),
+            lost: false,
+        }
     }
 
     fn link(worker: &str) -> PrLink {

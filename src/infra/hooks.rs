@@ -1,4 +1,8 @@
-use std::path::Path;
+use std::{
+    fs::{self, Permissions},
+    os::unix::fs::PermissionsExt,
+    path::Path,
+};
 
 use serde_json::{Value, json};
 
@@ -16,6 +20,11 @@ pub(crate) struct Handler<'hook> {
 }
 
 pub(crate) fn install(path: &Path, handler: &Handler<'_>) -> Result<(), String> {
+    // A linked file, as dotfiles keep one, is written where it points, so the link stays.
+    let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let mode = fs::metadata(path)
+        .ok()
+        .map(|metadata| metadata.permissions().mode());
     let mut config = record::load_json::<Value>(path)
         .map_err(|error| error.to_string())?
         .unwrap_or_else(|| json!({}));
@@ -24,6 +33,11 @@ pub(crate) fn install(path: &Path, handler: &Handler<'_>) -> Result<(), String> 
     if changed {
         record::save_json(path, &config, JsonLayout::TwoSpacesAndNewline)
             .map_err(|error| error.to_string())?;
+        // The file is shared with the apps that read it, so it keeps the access it had.
+        if let Some(mode) = mode {
+            fs::set_permissions(path, Permissions::from_mode(mode))
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+        }
     }
     Ok(())
 }
@@ -67,4 +81,41 @@ fn register(config: &mut Value, handler: &Handler<'_>) -> Option<bool> {
     }
     groups.push(json!({ "matcher": handler.matcher, "hooks": [handler.entry] }));
     Some(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn linked_file_is_written_where_it_points_and_keeps_its_access() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let target = directory.path().join("dotfiles/settings.json");
+        let link = directory.path().join("settings.json");
+        record::save_json(&target, &json!({}), JsonLayout::TwoSpacesAndNewline)
+            .expect("write settings");
+        fs::set_permissions(&target, Permissions::from_mode(0o644)).expect("set access");
+        symlink(&target, &link).expect("link settings");
+
+        install(
+            &link,
+            &Handler {
+                matcher: "m",
+                entry: json!({"command": "c"}),
+                is_ours: &|_| false,
+            },
+        )
+        .expect("install");
+
+        assert!(fs::symlink_metadata(&link).expect("read link").is_symlink());
+        let written: Value = record::load_required_json(&target).expect("read settings");
+        assert_eq!(written["hooks"]["PreToolUse"][0]["matcher"], "m");
+        let mode = fs::metadata(&target)
+            .expect("read access")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o644);
+    }
 }
