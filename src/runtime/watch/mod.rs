@@ -1,6 +1,7 @@
 mod cloud;
 mod cycle;
 mod log;
+mod reply_hook;
 
 use std::{
     cell::RefCell,
@@ -218,7 +219,41 @@ pub(crate) fn install(env: Env<'_>) -> Result<(), String> {
     run(Mode::DryRun(Vec::new()), env).map_err(|failure| failure.to_string())?;
 
     let home = home_of(env).ok_or("the home directory is unknown")?;
+    let state = watch_paths().map_err(|failure| failure.to_string())?.state;
+    let codex = config_dir(env("CODEX_HOME"), &home, ".codex").join("hooks.json");
+    let claude = config_dir(env("CLAUDE_CONFIG_DIR"), &home, ".claude").join("settings.json");
+    reply_hook::install(
+        &reply_hook::HookFiles {
+            codex: &codex,
+            claude: &claude,
+        },
+        &agent::program()?,
+        &state,
+    )?;
+    output::write_stdout(&format!(
+        "Review the reply hook in Codex Settings > Hooks: {}\nThe same hook is in {} for Claude chats\n",
+        codex.display(),
+        claude.display()
+    ));
     agent::install(agent::WATCH, &home, agent::user().as_deref(), env)
+}
+
+// Run by Codex or Claude Code before a chat messages another, with the call on stdin.
+pub(crate) fn check_reply(env: Env<'_>, watch_state: &Path) -> Result<(), String> {
+    let event =
+        serde_json::from_reader(std::io::stdin().lock()).map_err(|error| error.to_string())?;
+    let caller = present(env(CODEX_THREAD_ENV)).and_then(|value| value.into_string().ok());
+    if let Some(denial) = reply_hook::denial(&event, caller.as_deref(), watch_state)? {
+        output::write_stdout(&format!("{denial}\n"));
+    }
+    Ok(())
+}
+
+fn config_dir(given: Option<OsString>, home: &Path, default: &str) -> PathBuf {
+    present(given)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(default))
 }
 
 fn watch_paths() -> Result<WatchPaths, Failure> {

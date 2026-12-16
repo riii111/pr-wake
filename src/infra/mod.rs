@@ -5,6 +5,7 @@ pub(crate) mod command;
 pub(crate) mod gh;
 pub(crate) mod git;
 pub(crate) mod harnexus;
+pub(crate) mod hooks;
 pub(crate) mod launchctl;
 pub(crate) mod record;
 pub(crate) mod review_record;
