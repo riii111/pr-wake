@@ -3,64 +3,32 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::infra::{
-    record::{self, JsonLayout},
+    hooks::{self, Handler, SEND_TO_THREAD},
     watch_record,
 };
 
-const MATCHER: &str = "^mcp__.*__send_message_to_thread$";
 const LABEL: &str = "Checking review reply destination";
 
 pub(super) fn install(home: &Path, program: &str, watch_state: &Path) -> Result<PathBuf, String> {
     let path = home.join(".codex/hooks.json");
-    let mut config = record::load_json::<Value>(&path)
-        .map_err(|error| error.to_string())?
-        .unwrap_or_else(|| json!({}));
     let watch_state = watch_state
         .to_str()
         .ok_or("the watch state path is not UTF-8")?;
-    let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
-    let handler = json!({
+    let entry = json!({
         "type": "command",
-        "command": format!("{} review check-reply {}", quote(program), quote(watch_state)),
+        "command": format!("{} review check-reply {}", hooks::quote(program), hooks::quote(watch_state)),
         "timeout": 5,
         "statusMessage": LABEL,
     });
-    let changed = register(&mut config, handler)
-        .ok_or_else(|| format!("{}: invalid hooks config", path.display()))?;
-    if changed {
-        record::save_json(&path, &config, JsonLayout::TwoSpacesAndNewline)
-            .map_err(|error| error.to_string())?;
-    }
+    hooks::install(
+        &path,
+        &Handler {
+            matcher: SEND_TO_THREAD,
+            entry,
+            is_ours: &|entry| entry["statusMessage"] == LABEL,
+        },
+    )?;
     Ok(path)
-}
-
-fn register(config: &mut Value, handler: Value) -> Option<bool> {
-    let groups = config
-        .as_object_mut()?
-        .entry("hooks")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()?
-        .entry("PreToolUse")
-        .or_insert_with(|| json!([]))
-        .as_array_mut()?;
-    for group in groups
-        .iter_mut()
-        .filter(|group| group["matcher"] == MATCHER)
-    {
-        let handlers = group.get_mut("hooks")?.as_array_mut()?;
-        if let Some(existing) = handlers
-            .iter_mut()
-            .find(|entry| entry["statusMessage"] == LABEL)
-        {
-            if *existing == handler {
-                return Some(false);
-            }
-            *existing = handler;
-            return Some(true);
-        }
-    }
-    groups.push(json!({ "matcher": MATCHER, "hooks": [handler] }));
-    Some(true)
 }
 
 pub(super) fn denial(event: &Value, watch_state: &Path) -> Result<Option<Value>, String> {
@@ -68,25 +36,23 @@ pub(super) fn denial(event: &Value, watch_state: &Path) -> Result<Option<Value>,
         return Ok(None);
     };
     let sender = watch_record::load_sender(watch_state).map_err(|error| error.to_string())?;
-    Ok((sender.as_deref() == Some(target)).then(|| json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": "このチャットは pr-wake の起動用です。調査結果は依頼したレビュー担当に、レビュー結果はレビューチャットに返してください。",
-        },
-    })))
+    Ok((sender.as_deref() == Some(target)).then(|| {
+        hooks::denial(
+            "このチャットは pr-wake の起動用です。調査結果は依頼したレビュー担当に、レビュー結果はレビューチャットに返してください。",
+        )
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::infra::record::{self, JsonLayout};
 
     #[test]
     fn install_preserves_other_hooks_and_updates_its_own_without_duplicates() {
         let home = tempfile::tempdir().expect("temporary project");
         let path = home.path().join(".codex/hooks.json");
-        let existing =
-            json!({"matcher": MATCHER, "hooks": [{"type": "command", "command": "other hook"}]});
+        let existing = json!({"matcher": SEND_TO_THREAD, "hooks": [{"type": "command", "command": "other hook"}]});
         let config = json!({"hooks": {"PreToolUse": [existing]}});
         record::save_json(&path, &config, JsonLayout::TwoSpacesAndNewline).expect("write hooks");
 

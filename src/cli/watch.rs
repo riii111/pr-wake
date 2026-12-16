@@ -1,4 +1,4 @@
-use std::env;
+use std::{env, path::PathBuf};
 
 use clap::Subcommand;
 
@@ -42,6 +42,8 @@ pub(super) enum WatchCommand {
         #[arg(value_name = "PR")]
         pr: String,
     },
+    #[command(hide = true)]
+    CheckReply { watch_state: PathBuf },
     #[command(about = "Show what the watch would send, writing nothing")]
     DryRun {
         #[arg(
@@ -58,6 +60,9 @@ pub(super) fn run(command: WatchCommand) -> Result<Option<String>, String> {
     let home = || env::home_dir().ok_or("the home directory is unknown");
     let mode = match command {
         WatchCommand::Install => return watch::install(&env).map(|()| None),
+        WatchCommand::CheckReply { watch_state } => {
+            return watch::check_reply(&env, &watch_state).map(|()| None);
+        }
         WatchCommand::Uninstall => return agent::uninstall(agent::WATCH, &home()?).map(|()| None),
         WatchCommand::Start => return agent::start(agent::WATCH, &home()?).map(|()| None),
         WatchCommand::Stop => return agent::stop(agent::WATCH).map(|()| None),
