@@ -54,6 +54,9 @@ fn calling_chat_is_recorded_as_the_sender_and_a_chat_none_can_send_to_is_warned(
     let not_pr = home.watch(&["link", "9"], &[]);
     let shown = home.watch(&["status", "--json"], &[]);
 
+    assert!(unsent.stdout.ends_with("}\n"), "{:?}", unsent.stdout);
+    assert_eq!(unsent.stdout.lines().count(), 1);
+    assert!(unsent.stderr.is_empty(), "{}", unsent.stderr);
     assert_eq!(
         unsent.json(),
         json!({
@@ -79,18 +82,6 @@ fn calling_chat_is_recorded_as_the_sender_and_a_chat_none_can_send_to_is_warned(
     assert_eq!(shown["sender"], "sender-chat");
     assert_eq!(shown["prs"][0]["worker"], "caller");
     assert_eq!(shown["prs"].as_array().map(Vec::len), Some(1));
-}
-
-#[test]
-fn result_is_one_json_line_on_stdout() {
-    let home = Home::new();
-
-    let linked = home.watch(&["link", PR_9], &[("CODEX_THREAD_ID", "caller")]);
-
-    assert_eq!(linked.code, Some(0));
-    assert!(linked.stdout.ends_with("}\n"), "{:?}", linked.stdout);
-    assert_eq!(linked.stdout.lines().count(), 1);
-    assert!(linked.stderr.is_empty(), "{}", linked.stderr);
 }
 
 #[test]

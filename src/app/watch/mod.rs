@@ -540,35 +540,25 @@ mod tests {
     mod hand_over {
         use super::*;
 
-        #[test]
-        fn same_chat_keeps_its_state() {
+        #[rstest]
+        #[case::same_chat(Some("w1"))]
+        #[case::first_chat(None)]
+        fn linking_without_handover_preserves_delivery(#[case] previous: Option<&str>) {
             let mut state = WatchState {
+                worker: previous.map(str::to_owned),
+                delivered: Some(delivered(vec![finding(1)])),
+                ..WatchState::default()
+            };
+            let expected = WatchState {
                 worker: Some("w1".to_owned()),
-                delivered: Some(delivered(vec![finding(1)])),
-                ..WatchState::default()
+                ..state.clone()
             };
-            let before = state.clone();
-            let config = config();
 
+            let config = config();
             let opened = open(&mut state, "w1", "org/pay", &config);
 
             assert_eq!(opened.handed_over, None);
-            assert_eq!(state, before);
-        }
-
-        #[test]
-        fn first_chat_named_is_taken_as_its_own() {
-            let mut state = WatchState {
-                delivered: Some(delivered(vec![finding(1)])),
-                ..WatchState::default()
-            };
-            let config = config();
-
-            let opened = open(&mut state, "w1", "org/pay", &config);
-
-            assert_eq!(opened.handed_over, None);
-            assert_eq!(state.worker.as_deref(), Some("w1"));
-            assert!(state.delivered.is_some());
+            assert_eq!(state, expected);
         }
 
         #[test]

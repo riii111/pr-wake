@@ -67,7 +67,10 @@ fn interrupted_scan_replays_without_overwriting_a_handoff() {
         .expect("config");
     let page = json!({"thread":{"id":WORKER,"hostId":"durable"},"page":{"hasMore":true,"nextCursor":"prev"},
       "turns":[{"id":"t1","status":"completed","startedAt":1_451_606_400.5,"items":[],"nextItemCursor":"items"}]});
-    let item = json!({"threadId":WORKER,"turnId":"t1","items":[command("gh pr create")],"nextItemCursor":null});
+    let mut outside = command("gh pr create");
+    let other = "https://github.com/demo/other/pull/4";
+    outside["output"]["text"] = json!(other);
+    let item = json!({"threadId":WORKER,"turnId":"t1","items":[command("gh pr create"), outside],"nextItemCursor":null});
     let end =
         json!({"thread":{"id":WORKER,"hostId":"durable"},"page":{"hasMore":false},"turns":[]});
     let read = |args: &Map<String, Value>| {
@@ -82,6 +85,8 @@ fn interrupted_scan_replays_without_overwriting_a_handoff() {
         }
     };
     assert_eq!(scan(root, WORKER, &cfg, read), Err("offline"));
+    let other = pr::github_pr(other).expect("PR").pr;
+    assert_eq!(watch_record::load_link(root, &other).expect("read"), None);
     let key = pr::github_pr(URL).expect("PR").pr;
     let mut link = watch_record::load_link(root, &key)
         .expect("read")
