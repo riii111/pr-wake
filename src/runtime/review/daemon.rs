@@ -234,6 +234,7 @@ impl<'deps> Daemon<'deps> {
     }
 
     fn clear_inbox(&self, github: &GhRest<'_>) {
+        // A new repository should not need a config edit, so include accepted requests even without a configured checkout.
         let tracked = self.lock_state().tracked_prs((self.deps.now)());
         if tracked.is_empty() {
             return;
