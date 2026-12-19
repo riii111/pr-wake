@@ -85,6 +85,77 @@ fn calling_chat_is_recorded_as_the_sender_and_a_chat_none_can_send_to_is_warned(
 }
 
 #[test]
+fn unconfigured_repository_is_linked_with_both_applicable_warnings() {
+    let home = Home::new();
+    home.write_config(&json!({ "repositories": {} }));
+
+    let without_sender = home.watch(&["link", PR_9], &[]).json();
+    home.watch(&["sender"], &[("CODEX_THREAD_ID", "sender-chat")]);
+    let linked = home.watch(&["link", PR_9], &[]).json();
+    let status = home.watch(&["status"], &[]);
+    let json_status = home.watch(&["status", "--json"], &[]).json();
+
+    let warning = without_sender["warning"].as_str().expect("warning");
+    assert!(warning.contains("no chat is registered to send from"));
+    assert!(warning.contains("repository is not configured for watch"));
+    assert_eq!(
+        linked,
+        json!({
+            "threadId": "caller", "watched": PR_9,
+            "warning": "linked, but repository is not configured for watch"
+        })
+    );
+    assert!(
+        status
+            .stdout
+            .contains("linked, but repository is not configured for watch")
+    );
+    assert_eq!(json_status["prs"][0]["status"], "watching");
+    assert_eq!(json_status["prs"][0]["reason"], Value::Null);
+
+    home.write_pr_state(&pr_state(&[(
+        "reason",
+        json!("repository is not configured"),
+    )]));
+    let status = home.watch(&["status"], &[]).stdout;
+    assert_eq!(status.matches("repository is not configured").count(), 1);
+
+    home.write_config(&json!({ "repositories": { "ORG/PAY": { "account": "owner" } } }));
+    assert_eq!(
+        home.watch(&["link", PR_9], &[]).json(),
+        json!({
+            "threadId": "caller", "watched": PR_9
+        })
+    );
+    let status = home.watch(&["status"], &[]).stdout;
+    assert!(status.contains("last check: repository is not configured"));
+    assert!(!status.contains("not configured for watch"));
+}
+
+#[test]
+fn link_survives_unreadable_configuration_and_reports_uncertainty() {
+    let home = Home::new();
+    home.write_config(&json!({ "invalid": true }));
+
+    let linked = home.watch(&["link", PR_9], &[]).json();
+    assert!(
+        linked["warning"]
+            .as_str()
+            .expect("warning")
+            .contains("watch configuration could not be checked")
+    );
+    assert!(
+        home.watch(&["status"], &[])
+            .stdout
+            .contains("watch configuration could not be checked")
+    );
+    assert_eq!(
+        home.watch(&["status", "--json"], &[]).json()["prs"][0]["pr"],
+        PR_9
+    );
+}
+
+#[test]
 fn t3_code_thread_is_linked_as_a_t3_code_worker_which_needs_no_sender() {
     let home = Home::new();
     let t3 = [("T3CODE_THREAD_ID", "mcp:w1")];

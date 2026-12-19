@@ -172,6 +172,10 @@ pub(crate) fn hold_lock(path: &Path) -> Result<Option<ProcessLock>, RecordError>
     acquire_lock(path).map_err(|error| RecordError::new(path, RecordErrorKind::Lock(error)))
 }
 
+pub(crate) fn hold_shared_lock(path: &Path) -> Result<Option<ProcessLock>, RecordError> {
+    acquire_shared_lock(path).map_err(|error| RecordError::new(path, RecordErrorKind::Lock(error)))
+}
+
 fn read_regular_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
@@ -284,14 +288,7 @@ fn create_temporary(path: &Path) -> io::Result<(PathBuf, File)> {
 }
 
 fn acquire_lock(path: &Path) -> io::Result<Option<ProcessLock>> {
-    prepare_directory(parent(path)?)?;
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(OWNER_ONLY_FILE)
-        .open(path)?;
+    let mut file = open_lock(path)?;
     match file.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => return Ok(None),
@@ -302,6 +299,26 @@ fn acquire_lock(path: &Path) -> io::Result<Option<ProcessLock>> {
     file.set_len(0)?;
     writeln!(file, "{}", process::id())?;
     Ok(Some(ProcessLock { _file: file }))
+}
+
+fn acquire_shared_lock(path: &Path) -> io::Result<Option<ProcessLock>> {
+    let file = open_lock(path)?;
+    match file.try_lock_shared() {
+        Ok(()) => Ok(Some(ProcessLock { _file: file })),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+fn open_lock(path: &Path) -> io::Result<File> {
+    prepare_directory(parent(path)?)?;
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(OWNER_ONLY_FILE)
+        .open(path)
 }
 
 fn prepare_directory(directory: &Path) -> io::Result<()> {
