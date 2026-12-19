@@ -423,6 +423,7 @@ pub(crate) fn request_now(
     pr: Option<&str>,
     at: Timestamp,
 ) -> Result<String, String> {
+    ensure_review_running(&env.paths)?;
     let config = review_record::read_config(&env.paths.config, &env.home, &env.codex_home)?;
     if config.batches.is_none() {
         return Err(format!(
@@ -435,8 +436,8 @@ pub(crate) fn request_now(
     review_record::request_now(&env.paths, &NowRequest { pr: pr.clone() }, at)
         .map_err(|error| error.to_string())?;
     Ok(pr.map_or_else(
-        || "handed the queued requests to the running review".to_owned(),
-        |pr| format!("handed {pr} to the running review"),
+        || "saved a request to start the queued reviews".to_owned(),
+        |pr| format!("saved a request to start a review of {pr}"),
     ))
 }
 
@@ -492,16 +493,7 @@ pub(crate) fn select(
             env.paths.config.display()
         ));
     }
-    // A request left for a review that is not running would start whenever it next runs, long after the owner chose.
-    match review_record::hold_lock(&env.paths) {
-        Ok(Some(_lock)) => {
-            return Err(
-                "pr-wake review is not running; start it with `pr-wake review start`".to_owned(),
-            );
-        }
-        Ok(None) => {}
-        Err(error) => return Err(error.to_string()),
-    }
+    ensure_review_running(&env.paths)?;
     let run = review_record::load_run(&env.paths)
         .map_err(|error| error.to_string())?
         .ok_or("the running review has not recorded its run; restart it with `pr-wake review stop` and `pr-wake review start`")?;
@@ -512,6 +504,17 @@ pub(crate) fn select(
     };
     review_record::create_selection(&env.paths, id, &record).map_err(|error| error.to_string())?;
     await_selection(&env.paths, id, pause, waits)
+}
+
+fn ensure_review_running(paths: &ReviewPaths) -> Result<(), String> {
+    // A request left while the review is stopped would start on its next run, long after the owner chose.
+    match review_record::hold_shared_lock(paths) {
+        Ok(Some(_lock)) => {
+            Err("pr-wake review is not running; start it with `pr-wake review start`".to_owned())
+        }
+        Ok(None) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 pub(crate) fn selection_outcome(
@@ -1406,30 +1409,48 @@ mod tests {
 
     #[test]
     fn review_now_is_handed_over_only_with_batches_and_a_request_to_start() {
-        for (name, batches, pr, expected) in [
+        for (name, batches, running, pr, expected) in [
             (
                 "without_batches",
                 false,
+                true,
                 None,
                 Err("pr-wake review now needs batches"),
             ),
             (
+                "stopped_queued_requests",
+                true,
+                false,
+                None,
+                Err("pr-wake review is not running"),
+            ),
+            (
+                "stopped_pr",
+                true,
+                false,
+                Some("acme/app#3"),
+                Err("pr-wake review is not running"),
+            ),
+            (
                 "queued_requests",
                 true,
+                true,
                 None,
-                Ok(("handed the queued requests to the running review", None)),
+                Ok(("saved a request to start the queued reviews", None)),
             ),
             (
                 "queued_pr",
                 true,
+                true,
                 Some("https://github.com/acme/app/pull/3"),
                 Ok((
-                    "handed acme/app#3 to the running review",
+                    "saved a request to start a review of acme/app#3",
                     Some("acme/app#3"),
                 )),
             ),
             (
                 "pr_without_a_request",
+                true,
                 true,
                 Some("acme/app#4"),
                 Err("acme/app#4 has no queued or reported review request"),
@@ -1442,6 +1463,11 @@ mod tests {
             let mut state = ReviewState::default();
             state.apply_poll(vec![found(3)], Timestamp::UNIX_EPOCH, false);
             review_record::save_state(&home.env.paths, &state).expect("save the state");
+            let _review = running.then(|| {
+                review_record::hold_lock(&home.env.paths)
+                    .expect("lock")
+                    .expect("a free lock")
+            });
 
             let handed = request_now(&home.env, pr, Timestamp::UNIX_EPOCH);
 
@@ -1468,6 +1494,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn simultaneous_running_checks_do_not_make_a_stopped_review_look_running() {
+        let home = ReviewHome::new();
+        home.add_batches();
+        let mut state = ReviewState::default();
+        state.apply_poll(vec![found(3)], Timestamp::UNIX_EPOCH, false);
+        review_record::save_state(&home.env.paths, &state).expect("save the state");
+        let _check = review_record::hold_shared_lock(&home.env.paths)
+            .expect("check the lock")
+            .expect("review is stopped");
+
+        for pr in [None, Some("acme/app#3")] {
+            let error =
+                request_now(&home.env, pr, Timestamp::UNIX_EPOCH).expect_err("review is stopped");
+            assert!(error.contains("pr-wake review is not running"), "{error}");
+        }
+        let error = select(
+            &home.env,
+            "sel-1",
+            &["acme/app#3@3".to_owned()],
+            &|_| true,
+            0,
+        )
+        .expect_err("review is stopped");
+        assert!(error.contains("pr-wake review is not running"), "{error}");
+        assert!(
+            review_record::take_now_requests(&home.env.paths)
+                .expect("read requests")
+                .is_empty()
+        );
+        assert!(
+            review_record::load_selection(&home.env.paths, "sel-1")
+                .expect("read selection")
+                .is_none()
+        );
     }
 
     #[test]
