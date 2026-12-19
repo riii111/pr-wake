@@ -81,9 +81,8 @@ fn check_origin(checkout: &Checkout<'_>, pr: &PullRequest) -> Result<(), String>
         return Ok(());
     }
     Err(format!(
-        "{}: origin {:?} is not {}",
+        "{}: origin is not {}",
         checkout.path.display(),
-        remote.trim(),
         pr.repo
     ))
 }
