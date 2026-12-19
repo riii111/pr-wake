@@ -324,19 +324,22 @@ impl<'deps> Daemon<'deps> {
             if self.deps.stop.is_requested() {
                 break;
             }
-            let Some(request) = self.claim_key(request.found.key, &[Status::Queued]) else {
-                continue;
+            let key = &request.found.key;
+            let outcome = match self.check_selected(key, &login) {
+                Ok((pull, plan)) => match self.claim_selected(key) {
+                    Ok(claimed) => self.apply_plan(&claimed, plan, pull.pr),
+                    Err(outcome) => outcome,
+                },
+                Err(outcome) => outcome,
             };
-            let outcome = match self.read_pull(&request.found) {
-                Ok(pull) => {
-                    let reviews = self.read_reviews(&request.found);
-                    let plan = self.plan(&request.found, &pull, reviews, &login);
-                    self.apply_plan(&request, plan, pull.pr)
-                }
-                Err(error) => self.start_listed(&request, Err(error), true),
-            };
+            self.log(&format!("batch: {key}: {outcome:?}"));
             // Saved after each request, so a stop in the middle still shows what was done.
-            self.keep_digest(&mut kept, &request.found, &outcome, ready);
+            if !matches!(
+                outcome,
+                SelectedOutcome::NotQueued { .. } | SelectedOutcome::Stopped
+            ) {
+                self.keep_digest(&mut kept, &request.found, &outcome, ready);
+            }
         }
         let digest = kept.digest;
         self.log(&format!(
@@ -522,24 +525,20 @@ impl<'deps> Daemon<'deps> {
 
     fn claim_selected(&self, key: &str) -> Result<Request, SelectedOutcome> {
         // A poll that supersedes or withdraws the request takes it out of the queue under the same lock, so the claim refuses it.
-        if let Some(request) = self.claim_key(key.to_owned(), &[Status::Queued]) {
+        if let Some(request) = self.claim_key_if_current(key.to_owned(), &[Status::Queued], true) {
             return Ok(request);
         }
-        let status = self
-            .lock_state()
-            .requests
-            .get(key)
-            .map(|request| request.status);
-        if status == Some(Status::Queued) {
+        let state = self.lock_state();
+        let status = state.requests.get(key).map(|request| request.status);
+        let newer = state.newer_request(key).map(str::to_owned);
+        drop(state);
+        if status == Some(Status::Queued) && newer.is_none() {
             return Err(SelectedOutcome::Failed {
                 error: "the state could not be saved, so it stays queued".to_owned(),
                 thread: None,
             });
         }
-        Err(SelectedOutcome::NotQueued {
-            status,
-            newer: None,
-        })
+        Err(SelectedOutcome::NotQueued { status, newer })
     }
 
     fn close_interrupted_selections(&self) {
@@ -681,10 +680,6 @@ impl<'deps> Daemon<'deps> {
 
     fn read_pull(&self, found: &Found) -> Result<PullDetails, String> {
         github(self.deps.tools, self.deps.stop).pull_request(&found.repo, found.number)
-    }
-
-    fn read_reviews(&self, found: &Found) -> Result<Vec<SubmittedReview>, String> {
-        github(self.deps.tools, self.deps.stop).reviews(&found.repo, found.number)
     }
 
     fn plan(
@@ -1106,7 +1101,14 @@ impl<'deps> Daemon<'deps> {
     }
 
     fn claim_key(&self, key: String, from: &[Status]) -> Option<Request> {
+        self.claim_key_if_current(key, from, false)
+    }
+
+    fn claim_key_if_current(&self, key: String, from: &[Status], current: bool) -> Option<Request> {
         let mut state = self.lock_state();
+        if current && state.newer_request(&key).is_some() {
+            return None;
+        }
         let now = (self.deps.now)();
         let before = state
             .requests
@@ -1959,6 +1961,9 @@ mod tests {
     fn scheduled_batch_starts_my_reviews_and_reports_the_others_at_the_ready_time() {
         let fixture = Fixture::batched();
         fixture.save_queued(&[(1, 10), (2, 20), (3, 30), (4, 40)]);
+        for number in 1..=4 {
+            fixture.request("acme/app", number, &[requested(number * 10, "tanaka")]);
+        }
         fixture.answer_with("gh api --paginate repos/acme/app/pulls/2/reviews", |_| {
             Ok(br#"[{"user":{"login":"sato","type":"User"},"state":"APPROVED"}]"#.to_vec())
         });
@@ -2116,9 +2121,126 @@ mod tests {
 
         assert_eq!(
             ["acme/app#1@10", "acme/web#2@20"].map(|key| fixture.status(key)),
-            [Status::Failed, Status::Queued]
+            [Status::Queued, Status::Queued]
         );
         assert!(fixture.opened().is_empty() && fixture.started().is_empty());
+    }
+
+    #[test]
+    fn batches_check_the_current_request_before_starting() {
+        for scheduled in [false, true] {
+            for case in [
+                "valid",
+                "withdrawn",
+                "re_requested",
+                "closed",
+                "pull_error",
+                "events_error",
+            ] {
+                let fixture = Fixture::batched();
+                fixture.save_queued(&[(12, 30)]);
+                fixture.request("acme/app", 12, &[requested(30, "sato")]);
+                match case {
+                    "withdrawn" => fixture.set_live(live("open", &[], &[])),
+                    "re_requested" => fixture.request(
+                        "acme/app",
+                        12,
+                        &[requested(30, "sato"), requested(31, "sato")],
+                    ),
+                    "closed" => fixture.set_live(live("closed", &["me"], &[])),
+                    "pull_error" => fixture.answer_with("gh api repos/acme/app/pulls/12", |_| {
+                        Err("HTTP 502".to_owned())
+                    }),
+                    "events_error" => fixture
+                        .answer_with("gh api --paginate repos/acme/app/issues/12/events", |_| {
+                            Err("HTTP 502".to_owned())
+                        }),
+                    _ => {}
+                }
+                let now = || {
+                    tokyo(if scheduled {
+                        "2026-11-18T10:51:00"
+                    } else {
+                        "2026-11-21T12:00:00"
+                    })
+                };
+                if !scheduled {
+                    review_record::request_now(
+                        &fixture.paths,
+                        &NowRequest { pr: None },
+                        Timestamp::now(),
+                    )
+                    .expect("ask for the batch");
+                }
+                fixture.with_daemon(
+                    &Setup {
+                        now: Some(&now),
+                        ..Setup::default()
+                    },
+                    |daemon, _| daemon.batch_once(),
+                );
+                assert_eq!(
+                    fixture.status("acme/app#12@30"),
+                    if case == "valid" {
+                        Status::Launched
+                    } else {
+                        Status::Queued
+                    },
+                    "{scheduled} {case}"
+                );
+                assert_eq!(
+                    fixture.opened().len(),
+                    usize::from(case == "valid"),
+                    "{scheduled} {case}"
+                );
+                if matches!(case, "pull_error" | "events_error") {
+                    fixture.select("retry", &["acme/app#12@30"]);
+                    fixture.take_selections();
+                    assert!(matches!(
+                        fixture.selection("retry").outcomes.get("acme/app#12@30"),
+                        Some(SelectedOutcome::Failed { .. })
+                    ));
+                    fixture.overrides.lock().expect("restore GitHub").clear();
+                    fixture.set_live(live("open", &[], &[]));
+                    review_record::request_now(
+                        &fixture.paths,
+                        &NowRequest { pr: None },
+                        Timestamp::now(),
+                    )
+                    .expect("retry the batch");
+                    fixture.take_selections();
+                    assert_eq!(fixture.status("acme/app#12@30"), Status::Queued);
+                    assert!(
+                        fixture.opened().is_empty(),
+                        "withdrawal after recovery must not start"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn claim_refuses_a_newer_request_added_after_validation() {
+        let fixture = Fixture::batched();
+        fixture.save_queued(&[(12, 30)]);
+        fixture.request("acme/app", 12, &[requested(30, "sato")]);
+        fixture.with_daemon(&Setup::default(), |daemon, _| {
+            assert!(daemon.check_selected("acme/app#12@30", "me").is_ok());
+            let mut state = daemon.lock_state();
+            let mut newer = state.requests["acme/app#12@30"].clone();
+            newer.found.key = "acme/app#12@31".to_owned();
+            newer.first_seen = newer
+                .first_seen
+                .checked_add(SignedDuration::from_secs(1))
+                .expect("later");
+            state.requests.insert(newer.found.key.clone(), newer);
+            drop(state);
+            assert!(matches!(
+                daemon.claim_selected("acme/app#12@30"),
+                Err(SelectedOutcome::NotQueued { newer: Some(_), .. })
+            ));
+        });
+        assert_eq!(fixture.opened(), [] as [String; 0]);
     }
 
     #[test]
@@ -2133,6 +2255,7 @@ mod tests {
         ] {
             let fixture = Fixture::batched();
             fixture.save_queued(&[(1, 10), (2, 20)]);
+            fixture.request("acme/app", 1, &[requested(10, "tanaka")]);
             let mut state = fixture.state();
             state
                 .requests
@@ -2545,6 +2668,7 @@ mod tests {
 
         let fixture = Fixture::batched();
         fixture.save_queued(&[(12, 10), (12, 20)]);
+        fixture.request("acme/app", 12, &[requested(20, "tanaka")]);
         fixture.set_creation(Created::Started("chat-1".to_owned()));
         let mut state = fixture.state();
         state
@@ -2570,6 +2694,7 @@ mod tests {
             .expect("request")
             .status = Status::Queued;
         review_record::save_state(&fixture.paths, &state).expect("save the state");
+        fixture.request("acme/app", 12, &[requested(10, "tanaka")]);
         batch();
 
         std::fs::set_permissions(&chats, std::fs::Permissions::from_mode(0o700)).expect("restore");
