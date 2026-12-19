@@ -113,6 +113,13 @@ fn unconfigured_repository_is_linked_with_both_applicable_warnings() {
     assert_eq!(json_status["prs"][0]["status"], "watching");
     assert_eq!(json_status["prs"][0]["reason"], Value::Null);
 
+    home.write_pr_state(&pr_state(&[(
+        "reason",
+        json!("repository is not configured"),
+    )]));
+    let status = home.watch(&["status"], &[]).stdout;
+    assert_eq!(status.matches("repository is not configured").count(), 1);
+
     home.write_config(&json!({ "repositories": { "ORG/PAY": { "account": "owner" } } }));
     assert_eq!(
         home.watch(&["link", PR_9], &[]).json(),
@@ -120,12 +127,9 @@ fn unconfigured_repository_is_linked_with_both_applicable_warnings() {
             "threadId": "caller", "watched": PR_9
         })
     );
-    assert!(
-        !home
-            .watch(&["status"], &[])
-            .stdout
-            .contains("not configured")
-    );
+    let status = home.watch(&["status"], &[]).stdout;
+    assert!(status.contains("last check: repository is not configured"));
+    assert!(!status.contains("not configured for watch"));
 }
 
 #[test]

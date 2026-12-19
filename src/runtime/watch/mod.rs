@@ -618,10 +618,14 @@ fn status_text(status: &StatusOutput, config: Option<&WatchConfig>) -> String {
                     pr, status, reason, ..
                 } => format!("{pr} {status} ({reason}) pending=0"),
                 PrStatus::Read(read) => {
-                    let reason = read
-                        .reason
-                        .as_ref()
-                        .map_or_else(String::new, |reason| format!(" ({reason})"));
+                    let reason = match read.reason.as_deref() {
+                        Some("repository is not configured") if unconfigured => String::new(),
+                        Some("repository is not configured") => {
+                            " (last check: repository is not configured)".to_owned()
+                        }
+                        Some(reason) => format!(" ({reason})"),
+                        None => String::new(),
+                    };
                     let awaiting = if read.awaiting_answer {
                         " awaiting answer"
                     } else {
