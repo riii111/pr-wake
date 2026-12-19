@@ -194,10 +194,30 @@ pub(crate) fn run(mode: Mode, env: Env<'_>) -> Result<Option<String>, Failure> {
         Mode::Status { json: true } => json(&status(&paths.state)?),
         Mode::Status { json: false } => {
             agent::print_loaded(agent::WATCH);
-            Ok(Some(status_text(&status(&paths.state)?)))
+            let config = watch_record::load_config(&paths.config);
+            let mut text = status_text(&status(&paths.state)?, config.as_ref().ok());
+            if let Err(error) = config {
+                text = format!("{text}\nwatch configuration could not be checked: {error}");
+            }
+            Ok(Some(text))
         }
         Mode::Sender => json(&register_sender(env, &paths.state, now)?),
-        Mode::Link { pr, take_over } => json(&link(env, &paths.state, &pr, take_over, now)?),
+        Mode::Link { pr, take_over } => {
+            let mut linked = link(env, &paths.state, &pr, take_over, now)?;
+            let config_warning = match watch_record::load_config(&paths.config) {
+                Ok(config) => pr::github_pr(&linked.watched)
+                    .filter(|named| config.account_for(&named.pr.repo).is_none())
+                    .map(|_| "linked, but repository is not configured for watch".to_owned()),
+                Err(error) => Some(format!(
+                    "linked, but watch configuration could not be checked: {error}"
+                )),
+            };
+            linked.warning = match (linked.warning, config_warning) {
+                (Some(sender), Some(config)) => Some(format!("{sender}; {config}")),
+                (sender, config) => sender.or(config),
+            };
+            json(&linked)
+        }
         Mode::DryRun(urls) => {
             let stop = StopRequest::default();
             json(&dry_run(&paths, &mut gh_api(&stop), &urls)?)
@@ -581,34 +601,48 @@ fn status(root: &Path) -> Result<StatusOutput, Failure> {
     })
 }
 
-fn status_text(status: &StatusOutput) -> String {
+fn status_text(status: &StatusOutput, config: Option<&WatchConfig>) -> String {
     let mut lines = status
         .prs
         .iter()
-        .map(|pr| match pr {
-            PrStatus::Unreadable {
-                pr, status, reason, ..
-            } => format!("{pr} {status} ({reason}) pending=0"),
-            PrStatus::Read(read) => {
-                let reason = read
-                    .reason
-                    .as_ref()
-                    .map_or_else(String::new, |reason| format!(" ({reason})"));
-                let awaiting = if read.awaiting_answer {
-                    " awaiting answer"
-                } else {
-                    ""
-                };
-                let undelivered = read
-                    .undelivered_since
-                    .as_ref()
-                    .map_or_else(String::new, |since| format!(" undelivered since {since}"));
-                format!(
-                    "{} {}{reason} pending={}{awaiting}{undelivered}",
-                    read.pr,
-                    read.status.name(),
-                    read.pending
-                )
+        .map(|pr| {
+            let url = match pr {
+                PrStatus::Unreadable { pr, .. } => pr,
+                PrStatus::Read(read) => &read.pr,
+            };
+            let unconfigured = config.is_some_and(|config| {
+                pr::github_pr(url).is_some_and(|named| config.account_for(&named.pr.repo).is_none())
+            });
+            let line = match pr {
+                PrStatus::Unreadable {
+                    pr, status, reason, ..
+                } => format!("{pr} {status} ({reason}) pending=0"),
+                PrStatus::Read(read) => {
+                    let reason = read
+                        .reason
+                        .as_ref()
+                        .map_or_else(String::new, |reason| format!(" ({reason})"));
+                    let awaiting = if read.awaiting_answer {
+                        " awaiting answer"
+                    } else {
+                        ""
+                    };
+                    let undelivered = read
+                        .undelivered_since
+                        .as_ref()
+                        .map_or_else(String::new, |since| format!(" undelivered since {since}"));
+                    format!(
+                        "{} {}{reason} pending={}{awaiting}{undelivered}",
+                        read.pr,
+                        read.status.name(),
+                        read.pending
+                    )
+                }
+            };
+            if unconfigured {
+                format!("{line} [linked, but repository is not configured for watch]")
+            } else {
+                line
             }
         })
         .collect::<Vec<_>>();
@@ -1144,7 +1178,7 @@ mod tests {
                     vec!["sender: unreadable (bad JSON)"],
                 ),
             ] {
-                let text = status_text(&shown);
+                let text = status_text(&shown, None);
 
                 assert_eq!(text, expected.join("\n"), "case: {name}");
             }
