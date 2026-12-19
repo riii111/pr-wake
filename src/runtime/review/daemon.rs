@@ -1303,6 +1303,7 @@ mod tests {
         // Taken before the default answers, the latest first.
         overrides: Mutex<Vec<(String, Answer)>>,
         calls: Mutex<Vec<String>>,
+        logs: Mutex<Vec<String>>,
         opened: Mutex<Vec<String>>,
         head: Mutex<String>,
         delivery: Mutex<Delivery>,
@@ -1335,6 +1336,40 @@ mod tests {
         // As the agent waits, so a stop ends the poll loop.
         Real,
         With(&'pause (dyn Fn(Duration) -> bool + Sync)),
+    }
+
+    #[test]
+    fn origin_credentials_do_not_reach_failure_outputs() {
+        let fixture = Fixture::batched();
+        fixture.save_queued(&[(12, 30)]);
+        fixture.answer_with("git -C ", |_| {
+            Ok(b"https://demo:FAKE_MARKER@github.com/acme/app.git".to_vec())
+        });
+        let now = || tokyo("2026-11-18T10:51:00");
+        fixture.with_daemon(
+            &Setup {
+                now: Some(&now),
+                ..Setup::default()
+            },
+            |daemon, _| daemon.batch_once(),
+        );
+
+        let state = fixture.state();
+        let request = &state.requests["acme/app#12@30"];
+        assert_eq!(request.status, Status::Failed);
+        let error = request.error.as_deref().expect("failure error");
+        assert!(error.contains("acme/app"));
+        assert!(error.contains(&fixture.home.path().join("src/app").display().to_string()));
+        assert!(!error.contains("FAKE_MARKER"));
+        let saved = std::fs::read_to_string(fixture.paths.state_file()).expect("read state file");
+        assert!(!saved.contains("FAKE_MARKER"));
+        let logs = fixture.logs.lock().expect("read logs");
+        assert!(logs.iter().any(|line| line.contains("launch failed")));
+        assert!(logs.iter().all(|line| !line.contains("FAKE_MARKER")));
+        drop(logs);
+        let notices = fixture.calls_starting("osascript ");
+        assert_ne!(notices, [] as [String; 0]);
+        assert!(notices.iter().all(|line| !line.contains("FAKE_MARKER")));
     }
 
     #[test]
@@ -2783,6 +2818,7 @@ mod tests {
                 answer: Mutex::new(String::new()),
                 overrides: Mutex::new(Vec::new()),
                 calls: Mutex::new(Vec::new()),
+                logs: Mutex::new(Vec::new()),
                 opened: Mutex::new(Vec::new()),
                 head: Mutex::new(HEAD.to_owned()),
                 delivery: Mutex::new(Delivery::Sent),
@@ -2827,11 +2863,17 @@ mod tests {
                 .expect("read the state")
                 .unwrap_or_default();
             let zone = TimeZone::fixed(jiff::tz::offset(9));
+            let log = |message: &str| {
+                self.logs
+                    .lock()
+                    .expect("note the log")
+                    .push(message.to_owned());
+            };
             let daemon = Daemon::new(
                 DaemonDeps {
                     tools: &tools,
                     paths: &self.paths,
-                    log: &|_| {},
+                    log: &log,
                     now: setup.now.unwrap_or(&Timestamp::now),
                     zone: &zone,
                     pause: match &setup.pause {
