@@ -490,7 +490,10 @@ mod tests {
                 "duplicate_label",
                 r#"{"choices":[CODE,{"id":"other","label":" コードレビュー ","skill":"code-review","prompt":"x"}]}"#,
             ),
-            ("duplicate_id", r#"{"choices":[CODE,CODE]}"#),
+            (
+                "duplicate_id",
+                r#"{"choices":[CODE,{"id":"code","label":"別の選択肢","skill":"code-review","prompt":"x"}]}"#,
+            ),
             (
                 "unknown_prompt_field",
                 r#"{"choices":[{"id":"adr","label":"ADR","skill":"adr-review","prompt":"{{.PR.Nope}}"}]}"#,

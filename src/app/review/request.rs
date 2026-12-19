@@ -491,55 +491,32 @@ mod tests {
         assert_eq!(pending, Err("HTTP 502".to_owned()));
     }
 
-    #[test]
-    fn request_is_named_by_the_latest_event_whose_target_is_still_asked() {
-        let teams = vec!["acme/backend".to_owned()];
-        let history = [
-            direct(10, "tanaka", "me"),
-            team_request(20, "sato", "backend"),
-        ];
-        let neither_asked_yet = current_request(
+    #[rstest::rstest]
+    #[case::reviewers_lag(true, &[], &[], "acme/app#3@20")]
+    #[case::both_asked(true, &["me"], &["backend"], "acme/app#3@20")]
+    #[case::team_removed(true, &["me"], &[], "acme/app#3@10")]
+    #[case::direct_event_missing(false, &["me"], &[], "acme/app#3@unknown")]
+    fn request_is_named_by_the_latest_event_whose_target_is_still_asked(
+        #[case] has_direct_event: bool,
+        #[case] users: &[&str],
+        #[case] teams: &[&str],
+        #[case] expected: &str,
+    ) {
+        let mut history = Vec::new();
+        if has_direct_event {
+            history.push(direct(10, "tanaka", "me"));
+        }
+        history.push(team_request(20, "sato", "backend"));
+
+        let found = current_request(
             &history,
-            Some(&asked(&[], &[])),
+            Some(&asked(users, teams)),
             &hit("acme/app", 3, "u"),
             "me",
-            &teams,
-        );
-        let direct_without_its_event = current_request(
-            &[team_request(20, "sato", "backend")],
-            Some(&asked(&["me"], &[])),
-            &hit("acme/app", 3, "u"),
-            "me",
-            &teams,
-        );
-        let both_asked = current_request(
-            &history,
-            Some(&asked(&["me"], &["backend"])),
-            &hit("acme/app", 3, "u"),
-            "me",
-            &teams,
-        );
-        let team_removed = current_request(
-            &history,
-            Some(&asked(&["me"], &[])),
-            &hit("acme/app", 3, "u"),
-            "me",
-            &teams,
+            &["acme/backend".to_owned()],
         );
 
-        assert_eq!(
-            neither_asked_yet.key, "acme/app#3@20",
-            "the reviewers may lag the search, so the latest event stands as before"
-        );
-        assert_eq!(both_asked.key, "acme/app#3@20");
-        assert_eq!(
-            team_removed.key, "acme/app#3@10",
-            "the direct request left after the team's removal names the request"
-        );
-        assert_eq!(
-            direct_without_its_event.key, "acme/app#3@unknown",
-            "a withdrawn team's event does not name the direct request"
-        );
+        assert_eq!(found.key, expected);
     }
 
     fn asked(users: &[&str], teams: &[&str]) -> LiveRequest {

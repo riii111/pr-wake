@@ -1335,77 +1335,44 @@ mod tests {
         );
     }
 
-    #[test]
-    fn link_needs_a_codex_chat() {
-        for (name, pr, caller, expected) in [
-            (
-                "t3_thread",
-                "acme/app#3",
-                Ok("t3:thread".to_owned()),
-                "not a T3 Code thread",
-            ),
-            (
-                "no_chat",
-                "acme/app#3",
-                Err("CODEX_THREAD_ID is not set".to_owned()),
-                "CODEX_THREAD_ID is not set",
-            ),
-        ] {
-            let home = ReviewHome::new();
+    #[rstest::rstest]
+    #[case::other_t3("tanaka", Ok("t3:thread"), Some("not a T3 Code thread"))]
+    #[case::other_no_chat(
+        "tanaka",
+        Err("CODEX_THREAD_ID is not set"),
+        Some("CODEX_THREAD_ID is not set")
+    )]
+    #[case::own_login_case("ME", Ok("review-chat"), None)]
+    #[case::own_t3("me", Ok("t3:thread"), None)]
+    #[case::own_no_chat("me", Err("CODEX_THREAD_ID is not set"), None)]
+    fn link_skips_own_pr_before_validating_the_chat(
+        #[case] author: &str,
+        #[case] caller: Result<&str, &str>,
+        #[case] expected_error: Option<&str>,
+    ) {
+        let home = ReviewHome::new();
+        home.author(author);
 
-            let linked = link(
-                &home.env,
-                &|call| home.answer(call, "[]"),
-                &StopRequest::default(),
-                pr,
-                caller,
-                Timestamp::UNIX_EPOCH,
-            );
+        let linked = link(
+            &home.env,
+            &|call| home.answer(call, "[]"),
+            &StopRequest::default(),
+            "acme/app#3",
+            caller.map(str::to_owned).map_err(str::to_owned),
+            Timestamp::UNIX_EPOCH,
+        );
 
-            let error = linked.expect_err(name);
-            assert!(error.contains(expected), "case: {name}: {error}");
-            assert_eq!(
-                review_record::load_chat(&home.env.paths, "acme/app", 3).expect("read no chat"),
-                None,
-                "case: {name}"
-            );
+        if let Some(expected) = expected_error {
+            let error = linked.expect_err("invalid chat");
+            assert!(error.contains(expected), "{error}");
+        } else {
+            let text = linked.expect("own PR");
+            assert!(text.starts_with("skipped acme/app#3"), "{text}");
         }
-    }
-
-    #[test]
-    fn link_of_my_own_pr_ends_normally_without_a_link_from_any_chat() {
-        for (name, author, caller) in [
-            ("login_in_another_case", "ME", Ok("review-chat".to_owned())),
-            ("t3_thread", "me", Ok("t3:thread".to_owned())),
-            (
-                "no_chat",
-                "me",
-                Err("CODEX_THREAD_ID is not set".to_owned()),
-            ),
-        ] {
-            let home = ReviewHome::new();
-            home.author(author);
-
-            let linked = link(
-                &home.env,
-                &|call| home.answer(call, "[]"),
-                &StopRequest::default(),
-                "acme/app#3",
-                caller,
-                Timestamp::UNIX_EPOCH,
-            );
-
-            let text = linked.expect(name);
-            assert!(
-                text.starts_with("skipped acme/app#3"),
-                "case: {name}: {text}"
-            );
-            assert_eq!(
-                review_record::load_chat(&home.env.paths, "acme/app", 3).expect("read no chat"),
-                None,
-                "case: {name}"
-            );
-        }
+        assert_eq!(
+            review_record::load_chat(&home.env.paths, "acme/app", 3).expect("read no chat"),
+            None
+        );
     }
 
     #[test]
