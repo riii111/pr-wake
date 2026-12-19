@@ -1,7 +1,10 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::{self, Scope},
     time::{Duration, SystemTime},
 };
@@ -52,6 +55,8 @@ pub(super) struct Daemon<'deps> {
     deps: DaemonDeps<'deps>,
     // The one copy of the state; every change is saved before the lock is released.
     state: Mutex<ReviewState>,
+    // Read and written while the state is locked, so a saved poll and its flag are seen together.
+    first_poll_saved: AtomicBool,
     shown: Mutex<Shown>,
     wake: Wake,
     // Worktrees of one checkout are added one at a time, while other checkouts' reviews start beside them.
@@ -98,6 +103,7 @@ impl<'deps> Daemon<'deps> {
         Self {
             deps,
             state: Mutex::new(state),
+            first_poll_saved: AtomicBool::new(false),
             shown: Mutex::new(Shown::default()),
             wake: Wake::default(),
             checkouts: Mutex::new(HashMap::new()),
@@ -215,6 +221,9 @@ impl<'deps> Daemon<'deps> {
         state.last_poll = Some(now);
         state.last_error = None;
         let saved = self.save(&state);
+        if saved.is_ok() {
+            self.first_poll_saved.store(true, Ordering::Relaxed);
+        }
         drop(state);
         saved?;
 
@@ -293,7 +302,12 @@ impl<'deps> Daemon<'deps> {
 
         let now = (self.deps.now)().to_zoned_datetime(self.deps.zone.clone());
         let mut state = self.lock_state();
-        if let Some(slot) = due_slot(batches, &now, state.last_batch) {
+        if let Some(slot) = self
+            .first_poll_saved
+            .load(Ordering::Relaxed)
+            .then(|| due_slot(batches, &now, state.last_batch))
+            .flatten()
+        {
             // Saved before any review starts, so a restart within the slot does not run it again.
             let before = state.last_batch.replace(slot.start);
             let saved = self.save(&state);
@@ -1260,11 +1274,7 @@ fn backoff(interval: Duration, failures: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::BTreeMap,
-        ffi::OsString,
-        iter,
-        path::Path,
-        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+        collections::BTreeMap, ffi::OsString, iter, path::Path, sync::atomic::AtomicUsize,
         time::Instant,
     };
 
@@ -1354,7 +1364,10 @@ mod tests {
                 now: Some(&now),
                 ..Setup::default()
             },
-            |daemon, _| daemon.batch_once(),
+            |daemon, _| {
+                daemon.poll_once().expect("poll before the batch");
+                daemon.batch_once();
+            },
         );
 
         let state = fixture.state();
@@ -1995,6 +2008,63 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_batch_waits_for_the_first_successful_poll_after_restart() {
+        let fixture = Fixture::batched();
+        fixture.save_queued(&[(2, 20)]);
+        fixture.request("acme/app", 1, &[requested(10, "tanaka")]);
+        fixture.answer_with("gh api --paginate -X GET search/issues", |_| {
+            Err("HTTP 502".to_owned())
+        });
+        let now = || tokyo("2026-11-18T10:51:00");
+        let setup = Setup {
+            now: Some(&now),
+            ..Setup::default()
+        };
+
+        fixture.with_daemon(&setup, |daemon, _| {
+            daemon.batch_once();
+            assert_eq!(fixture.state().last_batch, None);
+            assert!(daemon.poll_once().is_err());
+            daemon.batch_once();
+            assert_eq!(fixture.state().last_batch, None);
+            fixture.overrides.lock().expect("clear failure").clear();
+            daemon.poll_once().expect("poll after failure");
+            daemon.batch_once();
+            daemon.batch_once();
+        });
+
+        assert_eq!(fixture.status("acme/app#1@10"), Status::Launched);
+        assert_eq!(fixture.status("acme/app#2@20"), Status::Withdrawn);
+        assert_eq!(fixture.opened().len(), 1);
+        assert_eq!(
+            fixture.state().last_batch,
+            Some(tokyo("2026-11-18T10:50:00"))
+        );
+    }
+
+    #[test]
+    fn first_poll_keeps_existing_requests_as_the_baseline() {
+        let fixture = Fixture::batched();
+        fixture.request("acme/app", 1, &[requested(10, "tanaka")]);
+        let now = || tokyo("2026-11-18T10:51:00");
+
+        fixture.with_daemon(
+            &Setup {
+                now: Some(&now),
+                ..Setup::default()
+            },
+            |daemon, _| {
+                daemon.batch_once();
+                daemon.poll_once().expect("baseline poll");
+                daemon.batch_once();
+            },
+        );
+
+        assert_eq!(fixture.status("acme/app#1@10"), Status::Baseline);
+        assert_eq!(fixture.opened(), Vec::<String>::new());
+    }
+
+    #[test]
     fn scheduled_batch_starts_my_reviews_and_reports_the_others_at_the_ready_time() {
         let fixture = Fixture::batched();
         fixture.save_queued(&[(1, 10), (2, 20), (3, 30), (4, 40)]);
@@ -2015,7 +2085,10 @@ mod tests {
             ..Setup::default()
         };
 
-        fixture.with_daemon(&setup, |daemon, _| daemon.batch_once());
+        fixture.with_daemon(&setup, |daemon, _| {
+            daemon.poll_once().expect("poll before the batch");
+            daemon.batch_once();
+        });
         *clock.lock().expect("move the clock") = tokyo("2026-11-18T10:55:00");
         let shown_before_the_ready_time = fixture.with_daemon(&setup, |daemon, _| {
             daemon.batch_once();
@@ -2066,7 +2139,10 @@ mod tests {
                 now: Some(&now),
                 ..Setup::default()
             },
-            |daemon, _| daemon.batch_once(),
+            |daemon, _| {
+                daemon.poll_once().expect("poll before the batch");
+                daemon.batch_once();
+            },
         );
 
         let started = fixture.started();
@@ -2099,7 +2175,10 @@ mod tests {
             Err("stopped before osascript started".to_owned())
         });
 
-        fixture.with_daemon(&setup, |daemon, _| daemon.batch_once());
+        fixture.with_daemon(&setup, |daemon, _| {
+            daemon.poll_once().expect("poll before the batch");
+            daemon.batch_once();
+        });
         let kept = fixture.state().pending_digests.len();
         fixture.overrides.lock().expect("drop the stop").clear();
         fixture.with_daemon(&setup, |daemon, _| {
@@ -2125,6 +2204,7 @@ mod tests {
         };
 
         fixture.with_daemon(&setup, |daemon, _| {
+            daemon.poll_once().expect("poll before the batch");
             daemon.batch_once();
         });
         fixture.request("acme/app", 5, &[requested(50, "sato")]);
@@ -2177,23 +2257,6 @@ mod tests {
                 let fixture = Fixture::batched();
                 fixture.save_queued(&[(12, 30)]);
                 fixture.request("acme/app", 12, &[requested(30, "sato")]);
-                match case {
-                    "withdrawn" => fixture.set_live(live("open", &[], &[])),
-                    "re_requested" => fixture.request(
-                        "acme/app",
-                        12,
-                        &[requested(30, "sato"), requested(31, "sato")],
-                    ),
-                    "closed" => fixture.set_live(live("closed", &["me"], &[])),
-                    "pull_error" => fixture.answer_with("gh api repos/acme/app/pulls/12", |_| {
-                        Err("HTTP 502".to_owned())
-                    }),
-                    "events_error" => fixture
-                        .answer_with("gh api --paginate repos/acme/app/issues/12/events", |_| {
-                            Err("HTTP 502".to_owned())
-                        }),
-                    _ => {}
-                }
                 let now = || {
                     tokyo(if scheduled {
                         "2026-11-18T10:51:00"
@@ -2214,7 +2277,30 @@ mod tests {
                         now: Some(&now),
                         ..Setup::default()
                     },
-                    |daemon, _| daemon.batch_once(),
+                    |daemon, _| {
+                        if scheduled {
+                            daemon.poll_once().expect("poll before the batch");
+                        }
+                        match case {
+                            "withdrawn" => fixture.set_live(live("open", &[], &[])),
+                            "re_requested" => fixture.request(
+                                "acme/app",
+                                12,
+                                &[requested(30, "sato"), requested(31, "sato")],
+                            ),
+                            "closed" => fixture.set_live(live("closed", &["me"], &[])),
+                            "pull_error" => fixture
+                                .answer_with("gh api repos/acme/app/pulls/12", |_| {
+                                    Err("HTTP 502".to_owned())
+                                }),
+                            "events_error" => fixture.answer_with(
+                                "gh api --paginate repos/acme/app/issues/12/events",
+                                |_| Err("HTTP 502".to_owned()),
+                            ),
+                            _ => {}
+                        }
+                        daemon.batch_once();
+                    },
                 );
                 assert_eq!(
                     fixture.status("acme/app#12@30"),
