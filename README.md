@@ -90,6 +90,11 @@ sequenceDiagram
 3. `config.example.json`を`~/.config/pr-wake/review.json`にコピーし、リポジトリとSkillの選択肢を書く
 4. `pr-wake review install`で常駐を始め、初回の通知でmacOSの通知を許可する
 
+設定例の`batches`では、平日の10:50と15:50（Macの時刻）に、ためた依頼のレビューを始めるか報告する。
+紐づけたPRの再依頼には前回のSkillを使い、それ以外には`choices`の先頭のSkillを使う。
+また、直近30日に受け付けたPRの未読のGitHub通知は、メンションを除き、購読を解除して完了にする。クローンを設定していないリポジトリも対象になる。
+依頼ごとに通知でSkillを選ぶには、設定から`batches`を削除する。
+
 通知を押すと、PRをブラウザで開いてから同じ通知をもう一度出す。
 既定のブラウザがChromeなどChromium系なら、新しいウィンドウで開く。
 
