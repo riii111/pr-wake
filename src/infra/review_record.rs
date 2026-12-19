@@ -252,6 +252,10 @@ pub(crate) fn hold_lock(paths: &ReviewPaths) -> Result<Option<ProcessLock>, Reco
     record::hold_lock(&paths.state.join(LOCK))
 }
 
+pub(crate) fn hold_shared_lock(paths: &ReviewPaths) -> Result<Option<ProcessLock>, RecordError> {
+    record::hold_shared_lock(&paths.state.join(LOCK))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

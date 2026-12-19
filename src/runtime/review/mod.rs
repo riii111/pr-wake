@@ -508,7 +508,7 @@ pub(crate) fn select(
 
 fn ensure_review_running(paths: &ReviewPaths) -> Result<(), String> {
     // A request left while the review is stopped would start on its next run, long after the owner chose.
-    match review_record::hold_lock(paths) {
+    match review_record::hold_shared_lock(paths) {
         Ok(Some(_lock)) => {
             Err("pr-wake review is not running; start it with `pr-wake review start`".to_owned())
         }
@@ -1494,6 +1494,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn simultaneous_running_checks_do_not_make_a_stopped_review_look_running() {
+        let home = ReviewHome::new();
+        home.add_batches();
+        let mut state = ReviewState::default();
+        state.apply_poll(vec![found(3)], Timestamp::UNIX_EPOCH, false);
+        review_record::save_state(&home.env.paths, &state).expect("save the state");
+        let _check = review_record::hold_shared_lock(&home.env.paths)
+            .expect("check the lock")
+            .expect("review is stopped");
+
+        for pr in [None, Some("acme/app#3")] {
+            let error =
+                request_now(&home.env, pr, Timestamp::UNIX_EPOCH).expect_err("review is stopped");
+            assert!(error.contains("pr-wake review is not running"), "{error}");
+        }
+        let error = select(
+            &home.env,
+            "sel-1",
+            &["acme/app#3@3".to_owned()],
+            &|_| true,
+            0,
+        )
+        .expect_err("review is stopped");
+        assert!(error.contains("pr-wake review is not running"), "{error}");
+        assert!(
+            review_record::take_now_requests(&home.env.paths)
+                .expect("read requests")
+                .is_empty()
+        );
+        assert!(
+            review_record::load_selection(&home.env.paths, "sel-1")
+                .expect("read selection")
+                .is_none()
+        );
     }
 
     #[test]
