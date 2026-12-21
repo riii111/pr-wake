@@ -1,0 +1,53 @@
+name: Dependabot auto-merge
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: ['dependabot/**']
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      # This job has write access, so only read API data and never run PR code.
+      - name: Squash minor and patch updates
+        run: |
+          pr=$(jq -er --arg sha "$HEAD_SHA" '
+            .workflow_run.pull_requests | select(length == 1) | .[0]
+            | select(.base.ref == "main" and .head.sha == $sha) | .number
+          ' "$GITHUB_EVENT_PATH") || exit 0
+
+          repo="repos/$GITHUB_REPOSITORY"
+          pull=$(gh api "$repo/pulls/$pr")
+          jq -e --arg sha "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" '
+            .state == "open" and .draft == false and .base.ref == "main"
+            and .user.login == "dependabot[bot]" and .commits == 1
+            and .head.repo.full_name == $repo and .head.sha == $sha
+          ' <<< "$pull" >/dev/null || exit 0
+
+          commit=$(gh api "$repo/commits/$HEAD_SHA")
+          jq -er '
+            select(.author.login == "dependabot[bot]" and .commit.verification.verified)
+            | .commit.message
+          ' <<< "$commit" | ruby -ryaml -e '
+            metadata = STDIN.read[/^---\nupdated-dependencies:\n.*?^\.\.\.$/m]
+            updates = metadata && YAML.safe_load(metadata)["updated-dependencies"]
+            allowed = %w[version-update:semver-minor version-update:semver-patch]
+            abort unless updates.is_a?(Array) && !updates.empty? &&
+              updates.all? { |update| allowed.include?(update["update-type"]) }
+          ' || { echo "::notice::Update requires manual review"; exit 0; }
+
+          gh api --method PUT "$repo/pulls/$pr/merge" -f sha="$HEAD_SHA" -f merge_method=squash
