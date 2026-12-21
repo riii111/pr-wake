@@ -85,6 +85,37 @@ fn calling_chat_is_recorded_as_the_sender_and_a_chat_none_can_send_to_is_warned(
 }
 
 #[test]
+fn merge_subscription_is_separate_from_the_workers_link_and_owned_by_the_calling_chat() {
+    let home = Home::new();
+    home.watch(&["link", PR_9], &[("CODEX_THREAD_ID", "worker")]);
+    let parent = [("CODEX_THREAD_ID", "parent")];
+    let registered = home.watch(&["merge-watch", PR_9, "--generation", "gen-1"], &parent);
+    assert_eq!(registered.code, Some(0), "{}", registered.stderr);
+    assert_eq!(registered.json()["threadId"], "parent");
+    let status = home.watch(&["merge-status"], &parent).json();
+    assert_eq!(status["subscriptions"][0]["state"], "waiting");
+    assert_eq!(
+        home.watch(&["status", "--json"], &[]).json()["prs"][0]["worker"],
+        "worker"
+    );
+
+    home.watch(&["merge-unwatch", PR_9, "--generation", "gen-1"], &[]);
+    assert_eq!(
+        home.watch(&["merge-status"], &parent).json()["subscriptions"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    home.watch(&["merge-unwatch", PR_9, "--generation", "gen-1"], &parent);
+    assert_eq!(
+        home.watch(&["merge-status"], &parent).json()["subscriptions"]
+            .as_array()
+            .map(Vec::len),
+        Some(0)
+    );
+}
+
+#[test]
 fn unconfigured_repository_is_linked_with_both_applicable_warnings() {
     let home = Home::new();
     home.write_config(&json!({ "repositories": {} }));

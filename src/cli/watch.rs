@@ -37,6 +37,22 @@ pub(super) enum WatchCommand {
         #[arg(long, help = "Take over a PR another chat is watched for")]
         take_over: bool,
     },
+    #[command(about = "Notify this chat when a linked PR is merged")]
+    MergeWatch {
+        #[arg(value_name = "PR")]
+        pr: String,
+        #[arg(long)]
+        generation: String,
+    },
+    #[command(about = "Remove this chat's merge notification")]
+    MergeUnwatch {
+        #[arg(value_name = "PR")]
+        pr: String,
+        #[arg(long)]
+        generation: String,
+    },
+    #[command(about = "Show this chat's merge notifications")]
+    MergeStatus,
     #[command(about = "Let a halted PR's watch go on, taking its halted message as delivered")]
     Release {
         #[arg(value_name = "PR")]
@@ -73,6 +89,9 @@ pub(super) fn run(command: WatchCommand) -> Result<Option<String>, String> {
         WatchCommand::Status { json } => Mode::Status { json },
         WatchCommand::Sender => Mode::Sender,
         WatchCommand::Link { pr, take_over } => Mode::Link { pr, take_over },
+        WatchCommand::MergeWatch { pr, generation } => Mode::MergeWatch { pr, generation },
+        WatchCommand::MergeUnwatch { pr, generation } => Mode::MergeUnwatch { pr, generation },
+        WatchCommand::MergeStatus => Mode::MergeStatus,
         WatchCommand::Release { pr } => Mode::Release(pr),
         WatchCommand::DryRun { prs } => Mode::DryRun(prs),
     };

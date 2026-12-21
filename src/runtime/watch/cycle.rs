@@ -29,6 +29,7 @@ pub(crate) struct CycleDeps<'deps> {
     pub(crate) log: &'deps dyn Log,
     // Shows the owner a notification with a subtitle and a message, without waiting.
     pub(crate) notify: &'deps dyn Fn(&str, &str) -> Result<(), String>,
+    pub(crate) merge_send: &'deps dyn Fn(&serde_json::Value) -> Option<String>,
 }
 
 pub(crate) struct Watch<'deps> {
@@ -117,6 +118,16 @@ pub(crate) fn run_cycle(
     over: &mut HashSet<String>,
 ) -> Result<WatchConfig, Failure> {
     let config = watch_record::load_config(&deps.paths.config).map_err(Failure::Config)?;
+    if let Err(error) = super::merge_notice::poll(
+        &deps.paths.state,
+        &config,
+        deps.github,
+        deps.log,
+        deps.merge_send,
+    ) {
+        deps.log
+            .write(Entry::new("merge_notice_failed").with("error", error.tag()));
+    }
     let links = watch_record::list_links(&deps.paths.state, over).map_err(Failure::State)?;
     let now = (deps.now)();
 
@@ -586,6 +597,20 @@ mod tests {
 
     mod sending {
         use super::*;
+
+        #[test]
+        fn damaged_merge_notification_records_do_not_block_worker_delivery() {
+            let fixture = Fixture::new(json!({}), Read::Again, "worker");
+            fs::write(fixture.paths.state.join("merge-notices.json"), "{")
+                .expect("damage merge record");
+            fixture.update(|world| world.comments = vec![comment()]);
+
+            fixture.cycle();
+
+            assert_eq!(fixture.sent().len(), 1);
+            assert_eq!(fixture.sent()[0].thread, "worker");
+            assert_eq!(fixture.logged("merge_notice_failed").len(), 1);
+        }
 
         #[test]
         fn new_findings_go_in_one_message_from_the_registered_chat_after_the_halted_mark_is_saved()
@@ -1177,6 +1202,7 @@ mod tests {
                     self.notify(subtitle, message);
                     Ok(())
                 },
+                merge_send: &|_| None,
             };
 
             run_cycle(&mut deps, over).expect("the cycle runs");
@@ -1203,6 +1229,7 @@ mod tests {
                             self.notify(subtitle, message);
                             Ok(())
                         },
+                        merge_send: &|_| None,
                     },
                     stop,
                     pause,
