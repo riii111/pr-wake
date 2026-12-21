@@ -30,6 +30,12 @@ struct Subscription {
     generation: String,
     event_id: String,
     state: DeliveryState,
+    #[serde(default = "enabled")]
+    enabled: bool,
+}
+
+const fn enabled() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,10 +95,12 @@ pub(super) fn register(
         .filter(|linked| linked.pr.is_same(&named.pr))
         .ok_or_else(|| Failure::Refused("the PR must already be linked to a worker".to_owned()))?;
     let mut subscriptions = load(root)?;
-    if !subscriptions
-        .iter()
-        .any(|entry| same(entry, &named.pr, thread, generation))
+    if let Some(entry) = subscriptions
+        .iter_mut()
+        .find(|entry| same(entry, &named.pr, thread, generation))
     {
+        entry.enabled = true;
+    } else {
         let identity = json!([
             named.pr.repo.to_lowercase(),
             named.pr.number,
@@ -112,9 +120,10 @@ pub(super) fn register(
             generation: generation.to_owned(),
             event_id,
             state: DeliveryState::Waiting,
+            enabled: true,
         });
-        save(root, &subscriptions)?;
     }
+    save(root, &subscriptions)?;
     Ok(json!({"watched": named.url, "threadId": thread, "generation": generation}).to_string())
 }
 
@@ -128,7 +137,11 @@ pub(super) fn unregister(
         .ok_or_else(|| Failure::Refused("a GitHub PR URL is required".to_owned()))?;
     let _lock = lock(root)?;
     let mut subscriptions = load(root)?;
-    subscriptions.retain(|entry| !same(entry, &named.pr, thread, generation));
+    for entry in &mut subscriptions {
+        if same(entry, &named.pr, thread, generation) {
+            entry.enabled = false;
+        }
+    }
     save(root, &subscriptions)?;
     Ok(json!({"unwatched": named.url, "threadId": thread, "generation": generation}).to_string())
 }
@@ -136,7 +149,7 @@ pub(super) fn unregister(
 pub(super) fn status(root: &Path, thread: &str) -> Result<String, Failure> {
     let _lock = lock(root)?;
     let subscriptions = load(root)?;
-    Ok(json!({"subscriptions": subscriptions.iter().filter(|entry| entry.thread_id == thread).collect::<Vec<_>>()}).to_string())
+    Ok(json!({"subscriptions": subscriptions.iter().filter(|entry| entry.enabled && entry.thread_id == thread).collect::<Vec<_>>()}).to_string())
 }
 
 fn same(entry: &Subscription, pr: &PrRef, thread: &str, generation: &str) -> bool {
@@ -156,7 +169,7 @@ pub(super) fn poll(
     let mut subscriptions = load(root)?;
     for index in 0..subscriptions.len() {
         let entry = &subscriptions[index];
-        if entry.state != DeliveryState::Waiting {
+        if !entry.enabled || entry.state != DeliveryState::Waiting {
             continue;
         }
         let Some(named) = pr::github_pr(&entry.pr) else {
@@ -365,6 +378,8 @@ mod tests {
             &send,
         )
         .expect("poll");
+        unregister(dir.path(), PR, "parent-b", "generation-b").expect("unregister B");
+        register(dir.path(), PR, "parent-b", "generation-b").expect("reregister B");
         poll(
             dir.path(),
             &config,
@@ -372,7 +387,7 @@ mod tests {
             &Quiet,
             &send,
         )
-        .expect("poll after restart");
+        .expect("poll after restart and reregistration");
         assert_eq!(messages.borrow().len(), 1);
         assert_eq!(messages.borrow()[0]["threadId"], "parent-b");
         assert!(
