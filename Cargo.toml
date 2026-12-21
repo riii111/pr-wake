@@ -25,7 +25,7 @@ libc = "0.2"
 
 [dev-dependencies]
 insta = "1"
-rstest = "0.28"
+rstest = "0.29"
 tempfile = "3.27"
 
 [lints.rust]
