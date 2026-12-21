@@ -1,6 +1,7 @@
 mod cloud;
 mod cycle;
 mod log;
+mod merge_notice;
 mod reply_hook;
 
 use std::{
@@ -59,6 +60,9 @@ pub(crate) enum Mode {
     Status { json: bool },
     Sender,
     Link { pr: String, take_over: bool },
+    MergeWatch { pr: String, generation: String },
+    MergeUnwatch { pr: String, generation: String },
+    MergeStatus,
 }
 
 #[derive(Debug)]
@@ -190,6 +194,27 @@ pub(crate) fn run(mode: Mode, env: Env<'_>) -> Result<Option<String>, Failure> {
     let paths = watch_paths()?;
     let now = Timestamp::now();
     match mode {
+        Mode::MergeWatch { pr, generation } => {
+            let caller = caller_id(env)?;
+            if workers::is_t3_worker(&caller) {
+                return Err(Failure::Refused(
+                    "merge notifications need a Codex App thread".to_owned(),
+                ));
+            }
+            let named = pr::github_pr(&pr)
+                .ok_or_else(|| Failure::Refused("a GitHub PR URL is required".to_owned()))?;
+            let config = watch_record::load_config(&paths.config).map_err(Failure::Config)?;
+            if config.account_for(&named.pr.repo).is_none() {
+                return Err(Failure::Refused(
+                    "the repository is not configured for watch".to_owned(),
+                ));
+            }
+            merge_notice::register(&paths.state, &pr, &caller, &generation).map(Some)
+        }
+        Mode::MergeUnwatch { pr, generation } => {
+            merge_notice::unregister(&paths.state, &pr, &caller_id(env)?, &generation).map(Some)
+        }
+        Mode::MergeStatus => merge_notice::status(&paths.state, &caller_id(env)?).map(Some),
         Mode::Release(url) => json(&release(&paths.state, &url)?),
         Mode::Status { json: true } => json(&status(&paths.state)?),
         Mode::Status { json: false } => {
@@ -356,6 +381,7 @@ fn daemon(env: Env<'_>, paths: &WatchPaths) -> Result<(), Failure> {
                         &stop,
                     )
                 },
+                merge_send: &|input| merge_notice::send(input, &stop),
             },
             stop: &stop,
             pause: &mut |wait| pause(&stop, wait),
@@ -1365,6 +1391,7 @@ mod tests {
                     now: &now,
                     log: &log,
                     notify: &|_, _| Ok(()),
+                    merge_send: &|_| None,
                 },
                 stop: &stop,
                 pause: &mut |_| {},

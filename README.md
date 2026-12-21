@@ -58,6 +58,31 @@ T3 Codeのスレッドへは`t3` CLIで送るため、送信元の登録は要�
 
 監視状況は`pr-wake watch status`で確認できる。
 
+### マージの通知
+
+既にワーカーと紐づいたPRのマージを、別の統括チャットへ知らせる。
+通知はGitHubの状態を再確認する契機として使い、通知だけで後続作業の完了を判断しない。
+
+初回は[harnexusのObserver inbox](https://github.com/riii111/harnexus/blob/main/docs/thread-autonomy.md#observer-inbox)を有効にし、`harnexus observer register pr-wake`で登録する。
+統括チャットの自律実行を開始するたびに、その世代で`observer:pr-wake`をbindする。
+新しいpr-wakeを導入した後はwatchを再起動する。
+
+統括チャットで、対象と現在の世代を指定する。
+
+```sh
+pr-wake watch merge-watch <PRのURL> --generation <世代>
+pr-wake watch merge-status
+pr-wake watch merge-unwatch <PRのURL> --generation <世代>
+```
+
+GitHubでマージ済みと確認した場合だけ通知する。単にクローズされたPRは対象外。
+登録はワーカーへの既存の配送先を変更しない。
+`merge-status`の`waiting`は監視中、`sent`は通知の受付、`rejected`は世代や登録などによる拒否を示す。
+`sending`が残る場合は送達を確認できないため再送しない。
+解除後に同じ世代で再登録した場合も、送達が不明または受付済みの通知は再送しない。
+確実に送信されなかった場合は同じ通知を次回再試行する。
+通知の欠落や旧版のwatchが動いている場合に備え、統括チャットでも定期的にGitHubを照合する。
+
 ### Codex Cloudのworker
 
 Macの常駐監視は、タスクの統括が登録したCloud workerのチャットだけを1分間隔で確認する。
