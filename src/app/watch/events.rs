@@ -771,6 +771,7 @@ mod tests {
 
     fn bot_comment(id: u64, body: &str) -> PrComment {
         PrComment {
+            author_is_bot: Some(true),
             author: "coderabbitai[bot]".to_owned(),
             body: body.to_owned(),
             ..comment(id, "2026-10-23T11:00:00Z")
