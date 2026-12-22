@@ -141,8 +141,14 @@ static CLOCK: LazyLock<Regex> = LazyLock::new(|| pattern(r"^([01][0-9]|2[0-3]):(
 
 impl WatchConfig {
     pub(crate) fn account_for(&self, repo: &str) -> Option<&str> {
+        if !REPOSITORY.is_match(repo) {
+            return None;
+        }
+        let normalized = repo.to_lowercase();
+        let (owner, _) = normalized.split_once('/')?;
         self.repositories
-            .get(&repo.to_lowercase())
+            .get(&normalized)
+            .or_else(|| self.repositories.get(&format!("{owner}/*")))
             .map(|repository| repository.account.as_str())
     }
 }
@@ -155,10 +161,15 @@ impl TryFrom<ConfigFile> for WatchConfig {
             .repositories
             .into_iter()
             .map(|(name, repository)| {
-                if REPOSITORY.is_match(&name) {
+                let candidate = name
+                    .strip_suffix("/*")
+                    .map_or_else(|| name.clone(), |owner| format!("{owner}/repo"));
+                if REPOSITORY.is_match(&candidate) {
                     Ok((name.to_lowercase(), repository))
                 } else {
-                    Err(format!("repositories: {name:?} is not owner/name"))
+                    Err(format!(
+                        "repositories: {name:?} is not owner/name or owner/*"
+                    ))
                 }
             })
             .collect::<Result<_, _>>()?;
@@ -402,6 +413,20 @@ mod tests {
 
         assert_eq!(config.account_for("org/PAY"), Some("owner"));
         assert_eq!(config.account_for("org/other"), None);
+    }
+
+    #[test]
+    fn owner_patterns_include_future_repositories_and_allow_exact_overrides() {
+        let config = parse(&json!({"repositories": {
+            "Org/*": {"account": "owner"},
+            "org/private": {"account": "other"}
+        }}))
+        .expect("parse the config");
+
+        assert_eq!(config.account_for("ORG/new-repo"), Some("owner"));
+        assert_eq!(config.account_for("org/private"), Some("other"));
+        assert_eq!(config.account_for("other/new-repo"), None);
+        assert_eq!(config.account_for("org/a/b"), None);
     }
 
     #[test]

@@ -691,8 +691,8 @@ fn dry_run(
     urls: &[String],
 ) -> Result<DryRunOutput, Failure> {
     let config = watch_record::load_config(&paths.config).map_err(Failure::Config)?;
-    let targets = dry_run_targets(github, &config, urls)?;
     let links = watch_record::list_links(&paths.state, &HashSet::new()).map_err(Failure::State)?;
+    let targets = dry_run_targets(github, &config, urls, &links)?;
 
     let mut reports = Vec::with_capacity(targets.len());
     for target in targets {
@@ -726,6 +726,7 @@ fn dry_run_targets(
     github: &mut dyn GitHub,
     config: &WatchConfig,
     urls: &[String],
+    links: &[PrLink],
 ) -> Result<Vec<PrRef>, Failure> {
     if !urls.is_empty() {
         return urls
@@ -740,11 +741,25 @@ fn dry_run_targets(
 
     let mut targets = Vec::new();
     for (repo, repository) in &config.repositories {
+        if repo.ends_with("/*") {
+            continue;
+        }
         targets.extend(
             github
                 .open_pulls(&repository.account, repo)
                 .map_err(Failure::Github)?,
         );
+    }
+    for link in links {
+        let repo = link.pr.repo.to_lowercase();
+        let Some((owner, _)) = repo.split_once('/') else {
+            continue;
+        };
+        if config.repositories.contains_key(&format!("{owner}/*"))
+            && !targets.iter().any(|target| target.is_same(&link.pr))
+        {
+            targets.push(link.pr.clone());
+        }
     }
     Ok(targets)
 }
@@ -974,6 +989,33 @@ mod tests {
 
     mod dry_run {
         use super::*;
+
+        #[test]
+        fn owner_patterns_preview_linked_prs_without_enumerating_the_organization() {
+            let records = Records::new();
+            fs::write(
+                &records.paths.config,
+                json!({"repositories": {
+                    "org/*": {"account": "owner"},
+                    "org/pay": {"account": "owner"}
+                }})
+                .to_string(),
+            )
+            .expect("write the config");
+            watch_record::record_link(&records.paths.state, &link_of(7, "worker"))
+                .expect("record link");
+            watch_record::record_link(&records.paths.state, &link_of(8, "worker"))
+                .expect("record link");
+            let asked = RefCell::new(Vec::new());
+
+            let ran = dry_run(&records.paths, &mut github(&asked), &[]).expect("dry run");
+
+            assert_eq!(ran.prs.len(), 2);
+            assert_eq!(
+                *asked.borrow(),
+                ["open owner org/pay", "owner org/pay#7", "owner org/pay#8"]
+            );
+        }
 
         #[test]
         fn verdicts_and_message_are_reported_for_every_open_pr_without_writing_its_state() {
