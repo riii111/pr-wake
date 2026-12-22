@@ -794,8 +794,14 @@ fn report_of(
         }
     }
 
-    let prompt = (!detail.summary.is_draft && !found.events.is_empty())
-        .then(|| message::message_of(&detail.url, &found.events, config.instructions.as_deref()));
+    let prompt = (!detail.summary.is_draft && !found.events.is_empty()).then(|| {
+        message::message_of(
+            &detail.url,
+            &found.events,
+            config.instructions.as_deref(),
+            detail.human_approval,
+        )
+    });
     Report {
         pr: detail.url.clone(),
         title: detail.title.clone(),
@@ -1693,6 +1699,7 @@ mod tests {
     fn github(asked: &RefCell<Vec<String>>) -> FakeGitHub<'_> {
         let comment =
             |id: &str, kind: ItemKind, url: String, body: &str, path: Option<&str>| PrComment {
+                author_is_bot: Some(true),
                 id: id.to_owned(),
                 kind,
                 author: "coderabbitai[bot]".to_owned(),
@@ -1708,6 +1715,7 @@ mod tests {
         FakeGitHub {
             asked,
             detail: PrDetail {
+                human_approval: pr::HumanApproval::Absent,
                 summary: PrSummary {
                     updated_at: "2026-10-23T00:00:00Z".to_owned(),
                     bots: BTreeMap::from([(

@@ -49,8 +49,16 @@ pub(crate) struct PrDetail {
     pub(crate) title: String,
     pub(crate) failed_required: Vec<FailedCheck>,
     pub(crate) comments: Vec<PrComment>,
+    pub(crate) human_approval: HumanApproval,
     // The ids of the bots whose PR comment says they found nothing.
     pub(crate) no_actionable: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HumanApproval {
+    Present,
+    Absent,
+    Unknown,
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +66,7 @@ pub(crate) struct PrComment {
     pub(crate) id: String,
     pub(crate) kind: ItemKind,
     pub(crate) author: String,
+    pub(crate) author_is_bot: Option<bool>,
     pub(crate) url: String,
     pub(crate) created_at: String,
     pub(crate) body: String,

@@ -10,7 +10,7 @@ use crate::{
     app::watch::{
         self, AnswerNote, Delivery, Observed, SendResult,
         config::WatchConfig,
-        pr::{GitHub, PrLink, PrRef},
+        pr::{GitHub, HumanApproval, PrLink, PrRef},
         state::{PrSummary, WatchEvent, WatchState},
         worker::Workers,
     },
@@ -418,7 +418,11 @@ fn send(
 ) {
     let pr = entry.link.url.as_str();
     let worker = entry.link.worker.as_str();
-    let sending = watch::prepare_send(&entry.state, pr, now, config);
+    let human_approval = deps
+        .github
+        .detail(&entry.account, &entry.link.pr, &config.review_bots)
+        .map_or(HumanApproval::Unknown, |detail| detail.human_approval);
+    let sending = watch::prepare_send(&entry.state, pr, now, config, human_approval);
     // A watch stopped mid-send must never send the message again, so the halted mark is saved before the call.
     if save(deps.paths, &entry.link.pr, &sending.marked).is_err() {
         deps.log.write(
@@ -499,6 +503,7 @@ mod tests {
         summary: PrSummary,
         comments: Vec<PrComment>,
         detail_fails: bool,
+        human_approval: HumanApproval,
         send_outcome: &'static str,
         autonomous: Vec<String>,
         origin_unavailable: bool,
@@ -597,6 +602,74 @@ mod tests {
 
     mod sending {
         use super::*;
+
+        #[test]
+        fn bot_finding_uses_current_human_approval_when_sent() {
+            for (approval, hold) in [
+                (HumanApproval::Absent, false),
+                (HumanApproval::Present, true),
+                (HumanApproval::Unknown, true),
+            ] {
+                let fixture = Fixture::new(json!({}), Read::Again, "worker");
+                fixture.update(|world| {
+                    world.comments = vec![comment()];
+                    world.human_approval = approval;
+                });
+                fixture.cycle();
+                let prompt = fixture.prompt(0);
+                assert!(prompt.contains("discussion_r1"), "{prompt}");
+                assert_eq!(prompt.contains("pushは"), hold, "{prompt}");
+            }
+        }
+
+        #[test]
+        fn failed_approval_read_holds_a_previously_queued_notification() {
+            let fixture = Fixture::new(json!({}), Read::Again, "worker");
+            fixture.update(|world| {
+                world.comments = vec![comment()];
+                world.sender = None;
+            });
+            fixture.cycle();
+            fixture.update(|world| {
+                world.sender = Some("reviewer".to_owned());
+                world.detail_fails = true;
+            });
+            fixture.cycle();
+            let prompt = fixture.prompt(0);
+            assert!(prompt.contains("pushは保留"), "{prompt}");
+            assert!(prompt.contains("discussion_r1"), "{prompt}");
+        }
+
+        #[test]
+        fn withdrawn_human_approval_does_not_hold_a_queued_bot_finding() {
+            let fixture = Fixture::new(json!({}), Read::Again, "worker");
+            fixture.update(|world| {
+                world.comments = vec![
+                    comment(),
+                    PrComment {
+                        id: "review:2".to_owned(),
+                        kind: ItemKind::Review,
+                        author: "alice".to_owned(),
+                        author_is_bot: Some(false),
+                        approved: true,
+                        body: String::new(),
+                        url: format!("{PR}#pullrequestreview-2"),
+                        ..comment()
+                    },
+                ];
+                world.human_approval = HumanApproval::Present;
+                world.sender = None;
+            });
+            fixture.cycle();
+            fixture.update(|world| {
+                world.sender = Some("reviewer".to_owned());
+                world.human_approval = HumanApproval::Absent;
+            });
+            fixture.cycle();
+            let prompt = fixture.prompt(0);
+            assert!(prompt.contains("discussion_r1"), "{prompt}");
+            assert!(!prompt.contains("pushは"), "{prompt}");
+        }
 
         #[test]
         fn damaged_merge_notification_records_do_not_block_worker_delivery() {
@@ -761,7 +834,7 @@ mod tests {
             fixture.later(1);
             fixture.cycle();
 
-            assert_eq!(fixture.calls.borrow().details, 1);
+            assert_eq!(fixture.calls.borrow().details, 2);
             assert_eq!(fixture.sent().len(), 1);
             assert_eq!(
                 fixture
@@ -1132,6 +1205,7 @@ mod tests {
                     summary: summary(),
                     comments: Vec::new(),
                     detail_fails: false,
+                    human_approval: HumanApproval::Absent,
                     send_outcome: "done",
                     autonomous: Vec::new(),
                     origin_unavailable: false,
@@ -1427,6 +1501,7 @@ mod tests {
                 });
             }
             Ok(PrDetail {
+                human_approval: world.human_approval,
                 summary: world.summary.clone(),
                 url: format!("https://github.com/{}/pull/{}", pr.repo, pr.number),
                 title: "Pay".to_owned(),
@@ -1462,6 +1537,7 @@ mod tests {
 
     fn comment() -> PrComment {
         PrComment {
+            author_is_bot: Some(true),
             id: "inline:1".to_owned(),
             kind: ItemKind::Inline,
             author: "coderabbitai[bot]".to_owned(),
