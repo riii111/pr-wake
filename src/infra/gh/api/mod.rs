@@ -144,6 +144,9 @@ impl<'run> GhApi<'run> {
         owner: Option<&Value>,
         first: Option<&Value>,
     ) -> Result<Vec<Object>, ReadError> {
+        if page == Page::Reviews {
+            validate_reviews_page(first)?;
+        }
         let mut nodes = pull::nodes_of(first);
         let mut next = pull::next_cursor(first);
         let mut read = 1;
@@ -168,6 +171,9 @@ impl<'run> GhApi<'run> {
                 .get("node")
                 .and_then(Value::as_object)
                 .and_then(|node| node.get(page.field()));
+            if page == Page::Reviews {
+                validate_reviews_page(connection)?;
+            }
             nodes.extend(pull::nodes_of(connection));
             next = pull::next_cursor(connection);
             read += 1;
@@ -222,6 +228,29 @@ impl<'run> GhApi<'run> {
             comments,
             contexts,
         })
+    }
+}
+
+fn validate_reviews_page(connection: Option<&Value>) -> Result<(), ReadError> {
+    let valid = connection.and_then(Value::as_object).is_some_and(|page| {
+        let nodes = page.get("nodes").and_then(Value::as_array);
+        let info = page.get("pageInfo").and_then(Value::as_object);
+        nodes.is_some_and(|nodes| nodes.iter().all(Value::is_object))
+            && info.is_some_and(
+                |info| match info.get("hasNextPage").and_then(Value::as_bool) {
+                    Some(false) => true,
+                    Some(true) => info
+                        .get("endCursor")
+                        .and_then(Value::as_str)
+                        .is_some_and(|cursor| !cursor.is_empty()),
+                    None => false,
+                },
+            )
+    });
+    if valid {
+        Ok(())
+    } else {
+        Err(rejected("incomplete reviews page".to_owned()))
     }
 }
 
@@ -385,6 +414,21 @@ mod tests {
         token: Option<String>,
         query: String,
         variables: Value,
+    }
+
+    #[test]
+    fn incomplete_reviews_connection_is_not_treated_as_empty() {
+        for connection in [
+            json!(null),
+            json!({ "nodes": [] }),
+            json!({ "nodes": [], "pageInfo": { "hasNextPage": true, "endCursor": null } }),
+            json!({ "nodes": [null], "pageInfo": { "hasNextPage": false } }),
+        ] {
+            assert!(
+                validate_reviews_page(Some(&connection)).is_err(),
+                "{connection}"
+            );
+        }
     }
 
     #[test]
@@ -995,7 +1039,7 @@ mod tests {
                 "body": "",
                 "author": null,
                 "state": "APPROVED",
-            }] },
+            }], "pageInfo": { "hasNextPage": false, "endCursor": null } },
             "comments": { "nodes": [{
                 "databaseId": 31,
                 "url": format!("{PR}#issuecomment-31"),

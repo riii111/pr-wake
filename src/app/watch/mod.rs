@@ -379,20 +379,21 @@ pub(crate) fn prepare_send(
     pr: &str,
     now: Timestamp,
     config: &WatchConfig,
+    human_approval: pr::HumanApproval,
 ) -> Sending {
     let instructions = config.instructions.as_deref();
     // The follow-up goes alone and first, so it asks only about what the last answer left out.
     let follow_up = !state.follow_up.is_empty();
     let (prompt, findings, events) = if follow_up {
         (
-            follow_up_of(pr, &state.follow_up, instructions),
+            follow_up_of(pr, &state.follow_up, instructions, human_approval),
             state.follow_up.clone(),
             finding_events(state.follow_up.clone()),
         )
     } else {
         let events = told_ahead_of(lost_events(state), &state.pending);
         (
-            message_of(pr, &events, instructions),
+            message_of(pr, &events, instructions, human_approval),
             events
                 .iter()
                 .filter_map(|event| match event {
@@ -1149,7 +1150,13 @@ mod tests {
             ];
 
             let mut not_sent = state.clone();
-            let sending = prepare_send(&not_sent, PR, at(NOON), &config());
+            let sending = prepare_send(
+                &not_sent,
+                PR,
+                at(NOON),
+                &config(),
+                pr::HumanApproval::Absent,
+            );
             finish_send(
                 &mut not_sent,
                 sending,
@@ -1159,7 +1166,7 @@ mod tests {
                 at(NOON),
             );
             let mut done = state.clone();
-            let sending = prepare_send(&done, PR, at(NOON), &config());
+            let sending = prepare_send(&done, PR, at(NOON), &config(), pr::HumanApproval::Absent);
             let events = sending.events.clone();
             finish_send(
                 &mut done,
@@ -1317,9 +1324,14 @@ mod tests {
         fn pending_events_go_out_marked_halted_before_the_call() {
             let state = pending_state();
 
-            let sending = prepare_send(&state, PR, at(NOON), &config());
+            let sending = prepare_send(&state, PR, at(NOON), &config(), pr::HumanApproval::Absent);
 
-            let prompt = message_of(PR, &state.pending, Some("$task-worker"));
+            let prompt = message_of(
+                PR,
+                &state.pending,
+                Some("$task-worker"),
+                pr::HumanApproval::Absent,
+            );
             assert_eq!(sending.prompt, prompt);
             assert_eq!(
                 sending.marked,
@@ -1340,18 +1352,23 @@ mod tests {
                 ..pending_state()
             };
 
-            let sending = prepare_send(&state, PR, at(NOON), &config());
+            let sending = prepare_send(&state, PR, at(NOON), &config(), pr::HumanApproval::Absent);
 
             assert_eq!(
                 sending.prompt,
-                follow_up_of(PR, &[finding(2)], Some("$task-worker"))
+                follow_up_of(
+                    PR,
+                    &[finding(2)],
+                    Some("$task-worker"),
+                    pr::HumanApproval::Absent
+                )
             );
         }
 
         #[test]
         fn delivered_message_is_awaited_from_when_it_was_sent() {
             let mut state = pending_state();
-            let sending = prepare_send(&state, PR, at(NOON), &config());
+            let sending = prepare_send(&state, PR, at(NOON), &config(), pr::HumanApproval::Absent);
             let prompt = sending.prompt.clone();
 
             let sent = finish_send(
@@ -1395,7 +1412,7 @@ mod tests {
                 follow_up: vec![finding(2)],
                 ..pending_state()
             };
-            let sending = prepare_send(&state, PR, at(NOON), &config());
+            let sending = prepare_send(&state, PR, at(NOON), &config(), pr::HumanApproval::Absent);
 
             let sent = finish_send(
                 &mut state,
@@ -1424,7 +1441,7 @@ mod tests {
         #[test]
         fn message_that_may_have_arrived_halts_the_watch_with_the_worker_account() {
             let mut state = pending_state();
-            let sending = prepare_send(&state, PR, at(NOON), &config());
+            let sending = prepare_send(&state, PR, at(NOON), &config(), pr::HumanApproval::Absent);
             let prompt = sending.prompt.clone();
             let detail = json!({ "outcome": "unknown" })
                 .as_object()
@@ -1535,6 +1552,7 @@ mod tests {
 
     fn detail(comments: Vec<PrComment>) -> PrDetail {
         PrDetail {
+            human_approval: pr::HumanApproval::Absent,
             summary: summary(),
             url: PR.to_owned(),
             title: "Pay".to_owned(),
@@ -1546,6 +1564,7 @@ mod tests {
 
     fn comment(id: u64, created_at: &str) -> PrComment {
         PrComment {
+            author_is_bot: Some(false),
             id: format!("inline:{id}"),
             kind: ItemKind::Inline,
             author: "reviewer".to_owned(),

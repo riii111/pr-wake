@@ -1,9 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
 use crate::app::watch::{
-    pr::{ItemKind, PrComment, PrDetail},
+    pr::{HumanApproval, ItemKind, PrComment, PrDetail},
     reviewers::{self, BotProgress, ReviewBot},
     state::{BotStatus, FailedCheck, PrSummary},
 };
@@ -100,7 +100,48 @@ pub(super) fn detail_of(pull: &Object, lists: &Lists, bots: &[ReviewBot]) -> PrD
         title: text(pull.get("title")),
         failed_required: failed_required(&lists.contexts, bots),
         comments: inline.chain(reviews).chain(issue_comments).collect(),
+        human_approval: human_approval(&lists.reviews),
         no_actionable,
+    }
+}
+
+fn human_approval(reviews: &[Object]) -> HumanApproval {
+    let mut people = HashMap::new();
+    let mut unknown = false;
+    for review in reviews {
+        let state = review.get("state").and_then(Value::as_str);
+        if matches!(state, Some("COMMENTED" | "PENDING")) {
+            continue;
+        }
+        let Some(state @ ("APPROVED" | "CHANGES_REQUESTED" | "DISMISSED")) = state else {
+            unknown = true;
+            continue;
+        };
+        let author = review.get("author").and_then(Value::as_object);
+        match author
+            .and_then(|author| author.get("__typename"))
+            .and_then(Value::as_str)
+        {
+            Some("Bot") => {}
+            Some("User") => {
+                if let Some(login) = author
+                    .and_then(|author| author.get("login"))
+                    .and_then(Value::as_str)
+                {
+                    people.insert(login.to_ascii_lowercase(), state == "APPROVED");
+                } else {
+                    unknown = true;
+                }
+            }
+            _ => unknown = true,
+        }
+    }
+    if people.values().any(|approved| *approved) {
+        HumanApproval::Present
+    } else if unknown {
+        HumanApproval::Unknown
+    } else {
+        HumanApproval::Absent
     }
 }
 
@@ -180,6 +221,7 @@ fn inline_of(node: &Object, resolved: bool) -> PrComment {
         id: format!("inline:{}", js_text(node.get("databaseId"))),
         kind: ItemKind::Inline,
         author: login_of(node.get("author")),
+        author_is_bot: is_bot(node.get("author")),
         url: text(node.get("url")),
         created_at: text(node.get("createdAt")),
         body: text(node.get("body")),
@@ -196,6 +238,7 @@ fn plain_of(node: &Object, kind: ItemKind, prefix: &str) -> PrComment {
         id: format!("{prefix}:{}", js_text(node.get("databaseId"))),
         kind,
         author: login_of(node.get("author")),
+        author_is_bot: is_bot(node.get("author")),
         url: text(node.get("url")),
         created_at: text(node.get("createdAt")),
         body: text(node.get("body")),
@@ -204,6 +247,14 @@ fn plain_of(node: &Object, kind: ItemKind, prefix: &str) -> PrComment {
         reply: false,
         resolved: false,
         approved: node.get("state").is_some_and(|state| state == "APPROVED"),
+    }
+}
+
+fn is_bot(author: Option<&Value>) -> Option<bool> {
+    match author?.get("__typename")?.as_str()? {
+        "Bot" => Some(true),
+        "User" => Some(false),
+        _ => None,
     }
 }
 
@@ -279,5 +330,37 @@ fn js_text(value: Option<&Value>) -> String {
         None => "undefined".to_owned(),
         Some(Value::String(text)) => text.clone(),
         Some(other) => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn approval_uses_account_type_and_preserves_latest_human_opinion() {
+        let review = |login: &str, kind: &str, state: &str| {
+            json!({ "author": { "login": login, "__typename": kind }, "state": state })
+                .as_object()
+                .expect("review object")
+                .clone()
+        };
+        let bot = review("devin", "Bot", "APPROVED");
+        let human = review("alice", "User", "APPROVED");
+        let comment = review("alice", "User", "COMMENTED");
+        let dismissed = review("alice", "User", "DISMISSED");
+        let unknown = review("unknown", "Organization", "APPROVED");
+        assert_eq!(
+            human_approval(std::slice::from_ref(&bot)),
+            HumanApproval::Absent
+        );
+        assert_eq!(
+            human_approval(&[bot, human.clone(), comment]),
+            HumanApproval::Present
+        );
+        assert_eq!(human_approval(&[human, dismissed]), HumanApproval::Absent);
+        assert_eq!(human_approval(&[unknown]), HumanApproval::Unknown);
     }
 }

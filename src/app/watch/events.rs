@@ -270,7 +270,7 @@ mod tests {
     use super::*;
     use crate::app::watch::{
         config::Repository,
-        pr::PrComment,
+        pr::{HumanApproval, PrComment},
         reviewers,
         state::{BotStatus, FailedCheck, Finding, PrSummary},
     };
@@ -284,6 +284,7 @@ mod tests {
         #[test]
         fn everything_on_the_pr_is_taken_as_seen() {
             let detail = PrDetail {
+                human_approval: HumanApproval::Absent,
                 summary: PrSummary {
                     mergeable: CONFLICTING.to_owned(),
                     ..summary(Some(completed()))
@@ -734,6 +735,7 @@ mod tests {
 
     fn detail(comments: Vec<PrComment>) -> PrDetail {
         PrDetail {
+            human_approval: HumanApproval::Absent,
             summary: summary(None),
             url: PR.to_owned(),
             title: "Pay".to_owned(),
@@ -752,6 +754,7 @@ mod tests {
 
     fn comment(id: u64, created_at: &str) -> PrComment {
         PrComment {
+            author_is_bot: Some(false),
             id: format!("inline:{id}"),
             kind: ItemKind::Inline,
             author: "reviewer".to_owned(),

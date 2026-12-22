@@ -34,7 +34,9 @@ pub(crate) fn classify<'bot>(
     comments
         .iter()
         .map(|comment| {
-            let bot = reviewers::bot_of(bots, &comment.author);
+            let bot = (comment.author_is_bot != Some(false))
+                .then(|| reviewers::bot_of(bots, &comment.author))
+                .flatten();
             ignored_reason(comment, owner, rules, bot).map_or_else(
                 || Verdict::Notified(finding_of(comment, bot)),
                 Verdict::Ignored,
@@ -115,7 +117,10 @@ fn finding_of(comment: &PrComment, bot: Option<&ReviewBot>) -> Finding {
 
 // A review bot's approval is read like its other reviews.
 fn is_approval(comment: &PrComment, bot: Option<&ReviewBot>) -> bool {
-    bot.is_none() && comment.kind == ItemKind::Review && comment.approved
+    bot.is_none()
+        && comment.author_is_bot != Some(true)
+        && comment.kind == ItemKind::Review
+        && comment.approved
 }
 
 fn approval_of(comment: &PrComment, bot: Option<&ReviewBot>) -> Option<Approval> {
@@ -309,6 +314,20 @@ mod tests {
 
     mod finding {
         use super::*;
+
+        #[test]
+        fn unregistered_bot_approval_with_a_finding_is_not_a_person_approval() {
+            let bot = PrComment {
+                author: "devin[bot]".to_owned(),
+                author_is_bot: Some(true),
+                kind: ItemKind::Review,
+                approved: true,
+                body: "Please fix this".to_owned(),
+                ..comment()
+            };
+            let verdicts = classify(&[bot], "owner", &rules(), &[]);
+            assert_eq!(labels(&verdicts), [("devin[bot]", None)]);
+        }
 
         #[test]
         fn notified_finding_keeps_the_place_and_link_but_not_the_body() {
@@ -507,6 +526,7 @@ mod tests {
 
     fn comment() -> PrComment {
         PrComment {
+            author_is_bot: None,
             id: "inline:1".to_owned(),
             kind: ItemKind::Inline,
             author: "reviewer".to_owned(),
