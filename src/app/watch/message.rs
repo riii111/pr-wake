@@ -12,8 +12,7 @@ const ANSWER_HERE: &str =
 
 const APPROVAL_GUIDE: &str = "本文ありのApproveはGitHubで読み、ほかの指摘と同じ形で判定してください。\n\
 本文なしのApproveは判定不要です。\n\
-Approveはマージの依頼ではありません。マージはownerに頼まれたときだけ行ってください。\n\
-これ以降のpushは、ownerのOKを待ってからにしてください。";
+Approveはマージの依頼ではありません。マージはownerに頼まれたときだけ行ってください。";
 
 pub(crate) fn message_of(
     pr: &str,
@@ -75,11 +74,12 @@ pub(crate) fn message_of(
     let approval_guide = if approvals > 0 {
         format!("\n\n{APPROVAL_GUIDE}")
     } else {
-        approval_status_guide(human_approval)
+        String::new()
     };
+    let approval_status = approval_status_guide(human_approval);
 
     format!(
-        "{header}{lead}\n理由：{reasons}\n{mismatch}{GUIDE}\n{ANSWER_HERE}\n\n{}{approval_guide}",
+        "{header}{lead}\n理由：{reasons}\n{mismatch}{GUIDE}\n{ANSWER_HERE}\n\n{}{approval_guide}{approval_status}",
         numbered(&lines)
     )
 }
@@ -267,6 +267,24 @@ mod tests {
         use super::*;
 
         #[test]
+        fn queued_approval_uses_the_status_read_when_sent() {
+            let events = [WatchEvent::Finding {
+                finding: approval(1, Approval::WithoutBody),
+            }];
+            for (status, expected) in [
+                (HumanApproval::Present, Some("ownerのOK")),
+                (HumanApproval::Unknown, Some("pushは保留")),
+                (HumanApproval::Absent, None),
+            ] {
+                let message = message_of(PR, &events, None, status);
+                assert_eq!(message.contains("pushは"), expected.is_some(), "{message}");
+                if let Some(expected) = expected {
+                    assert!(message.contains(expected), "{message}");
+                }
+            }
+        }
+
+        #[test]
         fn approvals_alone_tell_that_the_pr_was_approved() {
             let events = [
                 WatchEvent::Finding {
@@ -292,7 +310,6 @@ mod tests {
             本文ありのApproveはGitHubで読み、ほかの指摘と同じ形で判定してください。
             本文なしのApproveは判定不要です。
             Approveはマージの依頼ではありません。マージはownerに頼まれたときだけ行ってください。
-            これ以降のpushは、ownerのOKを待ってからにしてください。
             ");
         }
 
@@ -320,7 +337,6 @@ mod tests {
             本文ありのApproveはGitHubで読み、ほかの指摘と同じ形で判定してください。
             本文なしのApproveは判定不要です。
             Approveはマージの依頼ではありません。マージはownerに頼まれたときだけ行ってください。
-            これ以降のpushは、ownerのOKを待ってからにしてください。
             ");
         }
     }

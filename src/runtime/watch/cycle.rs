@@ -641,6 +641,37 @@ mod tests {
         }
 
         #[test]
+        fn withdrawn_human_approval_does_not_hold_a_queued_bot_finding() {
+            let fixture = Fixture::new(json!({}), Read::Again, "worker");
+            fixture.update(|world| {
+                world.comments = vec![
+                    comment(),
+                    PrComment {
+                        id: "review:2".to_owned(),
+                        kind: ItemKind::Review,
+                        author: "alice".to_owned(),
+                        author_is_bot: Some(false),
+                        approved: true,
+                        body: String::new(),
+                        url: format!("{PR}#pullrequestreview-2"),
+                        ..comment()
+                    },
+                ];
+                world.human_approval = HumanApproval::Present;
+                world.sender = None;
+            });
+            fixture.cycle();
+            fixture.update(|world| {
+                world.sender = Some("reviewer".to_owned());
+                world.human_approval = HumanApproval::Absent;
+            });
+            fixture.cycle();
+            let prompt = fixture.prompt(0);
+            assert!(prompt.contains("discussion_r1"), "{prompt}");
+            assert!(!prompt.contains("pushは"), "{prompt}");
+        }
+
+        #[test]
         fn damaged_merge_notification_records_do_not_block_worker_delivery() {
             let fixture = Fixture::new(json!({}), Read::Again, "worker");
             fs::write(fixture.paths.state.join("merge-notices.json"), "{")
