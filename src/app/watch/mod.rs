@@ -191,6 +191,9 @@ pub(crate) fn observe(
     let Some(summary) = summary else {
         return Observed::Unreadable;
     };
+    if state.reason.as_deref() == Some("repository is not configured") {
+        state.reason = None;
+    }
 
     let changed = state.summary.as_ref() != Some(summary);
     if changed {
@@ -690,6 +693,23 @@ mod tests {
 
     mod polling {
         use super::*;
+
+        #[test]
+        fn configured_repository_clears_the_old_reason_only_after_a_successful_read() {
+            let mut state = WatchState {
+                reason: Some("repository is not configured".to_owned()),
+                ..WatchState::default()
+            };
+
+            observe(&mut state, None, at(NOON));
+            assert_eq!(
+                state.reason.as_deref(),
+                Some("repository is not configured")
+            );
+
+            observe(&mut state, Some(&summary()), at(NOON));
+            assert_eq!(state.reason, None);
+        }
 
         #[test]
         fn pr_is_due_once_its_interval_has_passed() {
