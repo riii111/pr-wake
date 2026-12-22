@@ -164,6 +164,19 @@ fn unconfigured_repository_is_linked_with_both_applicable_warnings() {
 }
 
 #[test]
+fn owner_pattern_enables_link_without_a_repository_warning() {
+    let home = Home::new();
+    home.write_config(&json!({"repositories": {"ORG/*": {"account": "owner"}}}));
+    home.watch(&["sender"], &[("CODEX_THREAD_ID", "sender-chat")]);
+
+    let linked = home.watch(&["link", PR_9], &[]).json();
+    let status = home.watch(&["status"], &[]).stdout;
+
+    assert_eq!(linked, json!({"threadId": "caller", "watched": PR_9}));
+    assert!(!status.contains("not configured for watch"));
+}
+
+#[test]
 fn link_survives_unreadable_configuration_and_reports_uncertainty() {
     let home = Home::new();
     home.write_config(&json!({ "invalid": true }));

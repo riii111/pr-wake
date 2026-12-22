@@ -48,12 +48,15 @@ sequenceDiagram
 ```json
 {
   "repositories": {
-    "owner/repo": { "account": "github-user" }
+    "owner/repo": { "account": "github-user" },
+    "another-owner/*": { "account": "github-user" }
   }
 }
 ```
 
 ワーカーのチャットで`pr-wake watch link <PRのURL>`を実行すると、そのPRの監視が始まる。
+`owner/*`は、そのownerのすべてのリポジトリに適用する。同じリポジトリの個別設定があればそちらを優先する。
+ワイルドカード指定で引数なしの`dry-run`を使うと、そのownerで紐づけ済みのPRを確認する。
 T3 Codeのスレッドへは`t3` CLIで送るため、送信元の登録は要らない。
 
 監視状況は`pr-wake watch status`で確認できる。
