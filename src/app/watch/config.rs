@@ -405,24 +405,16 @@ mod tests {
     }
 
     #[test]
-    fn repositories_are_found_without_case() {
-        let config = parse(&json!({
-            "repositories": { "Org/Pay": { "account": "owner" } },
-        }))
-        .expect("parse the config");
-
-        assert_eq!(config.account_for("org/PAY"), Some("owner"));
-        assert_eq!(config.account_for("org/other"), None);
-    }
-
-    #[test]
     fn owner_patterns_include_future_repositories_and_allow_exact_overrides() {
         let config = parse(&json!({"repositories": {
             "Org/*": {"account": "owner"},
-            "org/private": {"account": "other"}
+            "org/private": {"account": "other"},
+            "Solo/Pay": {"account": "solo"}
         }}))
         .expect("parse the config");
 
+        assert_eq!(config.account_for("solo/PAY"), Some("solo"));
+        assert_eq!(config.account_for("solo/other"), None);
         assert_eq!(config.account_for("ORG/new-repo"), Some("owner"));
         assert_eq!(config.account_for("org/private"), Some("other"));
         assert_eq!(config.account_for("other/new-repo"), None);

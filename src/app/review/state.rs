@@ -598,8 +598,10 @@ mod tests {
             .updated_at = at("2026-10-12T02:59:59Z");
 
         let tracked = state.tracked_prs(at(NOW));
+        let at_limit = state.tracked_prs(at("2026-12-12T03:00:00Z"));
 
         assert_eq!(tracked, HashSet::from(["acme/app#2".to_owned()]));
+        assert_eq!(at_limit, tracked);
     }
 
     #[test]

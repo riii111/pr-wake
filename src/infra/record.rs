@@ -394,58 +394,36 @@ mod tests {
         head: String,
     }
 
-    struct DirectoryCase {
-        name: &'static str,
-        home: Option<&'static str>,
-        config_home: Option<&'static str>,
-        state_home: Option<&'static str>,
-        expected: Option<(&'static str, &'static str)>,
-    }
+    #[rstest::rstest]
+    #[case::absolute_xdg(Some("/Users/me"), Some("/conf"), Some("/st"), Some(("/conf", "/st")))]
+    #[case::relative_and_empty_xdg(
+        Some("/Users/me"),
+        Some("relative"),
+        Some(""),
+        Some(("/Users/me/.config", "/Users/me/.local/state"))
+    )]
+    #[case::absolute_xdg_without_home(None, Some("/conf"), Some("/st"), Some(("/conf", "/st")))]
+    #[case::config_without_home(None, None, Some("/st"), None)]
+    fn base_directories_take_absolute_xdg_values_and_otherwise_home(
+        #[case] home: Option<&str>,
+        #[case] config: Option<&str>,
+        #[case] state: Option<&str>,
+        #[case] expected: Option<(&str, &str)>,
+    ) {
+        let resolved = BaseDirectories::resolve(
+            home.map(Path::new),
+            config.map(OsString::from),
+            state.map(OsString::from),
+        );
 
-    #[test]
-    fn base_directories_take_absolute_xdg_values_and_otherwise_home() {
-        for case in [
-            DirectoryCase {
-                name: "absolute_xdg",
-                home: Some("/Users/me"),
-                config_home: Some("/conf"),
-                state_home: Some("/st"),
-                expected: Some(("/conf", "/st")),
-            },
-            DirectoryCase {
-                name: "relative_and_empty_xdg",
-                home: Some("/Users/me"),
-                config_home: Some("relative"),
-                state_home: Some(""),
-                expected: Some(("/Users/me/.config", "/Users/me/.local/state")),
-            },
-            DirectoryCase {
-                name: "absolute_xdg_without_home",
-                home: None,
-                config_home: Some("/conf"),
-                state_home: Some("/st"),
-                expected: Some(("/conf", "/st")),
-            },
-            DirectoryCase {
-                name: "config_without_home",
-                home: None,
-                config_home: None,
-                state_home: Some("/st"),
-                expected: None,
-            },
-        ] {
-            let resolved = BaseDirectories::resolve(
-                case.home.map(Path::new),
-                case.config_home.map(OsString::from),
-                case.state_home.map(OsString::from),
-            );
+        let actual = resolved
+            .as_ref()
+            .map(|dirs| (dirs.config_home(), dirs.state_home()));
 
-            let expected = case.expected.map(|(config, state)| BaseDirectories {
-                config_home: PathBuf::from(config),
-                state_home: PathBuf::from(state),
-            });
-            assert_eq!(resolved, expected, "case: {}", case.name);
-        }
+        assert_eq!(
+            actual,
+            expected.map(|(config, state)| (Path::new(config), Path::new(state)))
+        );
     }
 
     #[test]

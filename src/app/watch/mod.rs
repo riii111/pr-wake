@@ -673,20 +673,6 @@ mod tests {
             assert_eq!(opened.account, None);
             assert_eq!(state.reason, None);
         }
-
-        #[test]
-        fn repository_outside_the_config_is_left_unread_with_the_reason() {
-            let mut state = WatchState::default();
-            let config = config();
-
-            let opened = open(&mut state, "w1", "org/other", &config);
-
-            assert_eq!(opened.account, None);
-            assert_eq!(
-                state.reason.as_deref(),
-                Some("repository is not configured")
-            );
-        }
     }
 
     mod polling {

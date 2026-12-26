@@ -298,6 +298,15 @@ mod tests {
         (dir, config)
     }
 
+    fn poll_once(
+        dir: &Path,
+        config: &WatchConfig,
+        state: &'static str,
+        send: &dyn Fn(&Value) -> Option<String>,
+    ) {
+        poll(dir, config, &mut FakeGithub { state }, &Quiet, send).expect("poll");
+    }
+
     #[test]
     fn closed_is_not_merged_and_a_definite_failure_retries_without_duplicate_delivery() {
         let (dir, config) = setup();
@@ -308,43 +317,20 @@ mod tests {
             messages.borrow_mut().push(input.clone());
             Some("not_sent".to_owned())
         };
-        poll(
-            dir.path(),
-            &config,
-            &mut FakeGithub { state: "CLOSED" },
-            &Quiet,
-            &send,
-        )
-        .expect("poll closed");
+
+        poll_once(dir.path(), &config, "CLOSED", &send);
         assert!(messages.borrow().is_empty());
-        poll(
-            dir.path(),
-            &config,
-            &mut FakeGithub { state: "MERGED" },
-            &Quiet,
-            &send,
-        )
-        .expect("poll merged");
+
+        poll_once(dir.path(), &config, "MERGED", &send);
+
         let accept = |input: &Value| {
             messages.borrow_mut().push(input.clone());
             Some("done".to_owned())
         };
-        poll(
-            dir.path(),
-            &config,
-            &mut FakeGithub { state: "MERGED" },
-            &Quiet,
-            &accept,
-        )
-        .expect("retry");
-        poll(
-            dir.path(),
-            &config,
-            &mut FakeGithub { state: "MERGED" },
-            &Quiet,
-            &accept,
-        )
-        .expect("poll again");
+
+        poll_once(dir.path(), &config, "MERGED", &accept);
+        poll_once(dir.path(), &config, "MERGED", &accept);
+
         let messages = messages.borrow();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0], messages[1]);
@@ -365,29 +351,20 @@ mod tests {
         register(dir.path(), PR, "parent-a", "generation-a").expect("register A");
         register(dir.path(), PR, "parent-b", "generation-b").expect("register B");
         unregister(dir.path(), PR, "parent-a", "generation-a").expect("unregister A");
+        unregister(dir.path(), PR, "parent-b", "generation-a").expect("stale generation");
         let messages = RefCell::new(Vec::new());
         let send = |input: &Value| {
             messages.borrow_mut().push(input.clone());
             None
         };
-        poll(
-            dir.path(),
-            &config,
-            &mut FakeGithub { state: "MERGED" },
-            &Quiet,
-            &send,
-        )
-        .expect("poll");
+        poll_once(dir.path(), &config, "MERGED", &send);
+
+        assert_eq!(messages.borrow().len(), 1);
+
         unregister(dir.path(), PR, "parent-b", "generation-b").expect("unregister B");
         register(dir.path(), PR, "parent-b", "generation-b").expect("reregister B");
-        poll(
-            dir.path(),
-            &config,
-            &mut FakeGithub { state: "MERGED" },
-            &Quiet,
-            &send,
-        )
-        .expect("poll after restart and reregistration");
+        poll_once(dir.path(), &config, "MERGED", &send);
+
         assert_eq!(messages.borrow().len(), 1);
         assert_eq!(messages.borrow()[0]["threadId"], "parent-b");
         assert!(
