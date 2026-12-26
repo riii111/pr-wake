@@ -233,6 +233,43 @@ mod tests {
     }
 
     #[test]
+    fn moved_pull_ref_cannot_replace_the_requested_commit() {
+        let mut repo = GitRepo::new();
+        let moved_head = repo.pr.head_sha.clone();
+        let seed = repo.directory.path().join("seed");
+        repo.git(
+            &seed,
+            &["commit", "-q", "--allow-empty", "-m", "review target"],
+        );
+        repo.pr.head_sha = repo.git(&seed, &["rev-parse", "HEAD"]);
+        assert!(!repo.succeeds(&repo.checkout, &["cat-file", "-e", &moved_head]));
+
+        let error = repo.prepare().expect_err("the requested commit is missing");
+
+        assert!(repo.succeeds(&repo.checkout, &["cat-file", "-e", &moved_head]));
+        assert!(
+            error.contains(&format!("cannot fetch {}", repo.pr.head_sha)),
+            "{error}"
+        );
+        assert!(!repo.worktree_root().exists());
+
+        let origin = repo.directory.path().join("origin.git");
+        repo.git(
+            &seed,
+            &[
+                "push",
+                "-q",
+                origin.to_str().expect("text"),
+                "HEAD:refs/heads/original",
+            ],
+        );
+
+        let path = repo.prepare().expect("fetch the requested SHA directly");
+
+        assert_eq!(repo.git(&path, &["rev-parse", "HEAD"]), repo.pr.head_sha);
+    }
+
+    #[test]
     fn worktree_with_changes_is_never_reused() {
         let repo = GitRepo::new();
         let first = repo.prepare().expect("prepare the worktree");
@@ -317,7 +354,11 @@ mod tests {
             );
             repo.pr.head_sha = repo.git(&seed, &["rev-parse", "HEAD"]);
 
-            repo.git(&root, &["clone", "-q", &text(&bare), &text(&checkout)]);
+            // A local clone would copy even the objects reachable only from pull refs.
+            repo.git(
+                &root,
+                &["clone", "-q", "--no-local", &text(&bare), &text(&checkout)],
+            );
             repo.git(
                 &checkout,
                 &["remote", "set-url", "origin", "git@github.com:acme/app.git"],
