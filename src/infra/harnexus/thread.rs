@@ -251,22 +251,36 @@ impl Workers for CodexWorkers<'_> {
     }
 
     fn send(&mut self, sender: &str, worker: &str, prompt: &str) -> Sent {
-        let mut arguments = Map::from_iter([
-            ("threadId".to_owned(), Value::from(worker)),
-            ("prompt".to_owned(), Value::from(prompt)),
-        ]);
-        cloud_target(worker, &mut arguments);
-        let detail = (self.call)(sender, "send_message_to_thread", arguments);
-        let reported = js_string(detail.get("outcome"));
-        let outcome = if reported == "done" {
-            SendOutcome::Done
-        } else if NOT_SENT.contains(&reported.as_str()) {
-            SendOutcome::NotSent
-        } else {
-            SendOutcome::Unknown(detail)
-        };
-        Sent { outcome, reported }
+        send_to_thread(&mut self.call, sender, worker, prompt).0
     }
+}
+
+pub(crate) fn send_to_thread(
+    call: impl FnOnce(&str, &str, Map<String, Value>) -> Map<String, Value>,
+    sender: &str,
+    worker: &str,
+    prompt: &str,
+) -> (Sent, String) {
+    let mut arguments = Map::from_iter([
+        ("threadId".to_owned(), Value::from(worker)),
+        ("prompt".to_owned(), Value::from(prompt)),
+    ]);
+    cloud_target(worker, &mut arguments);
+    let detail = call(sender, "send_message_to_thread", arguments);
+    let reported = js_string(detail.get("outcome"));
+    let message = detail
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let outcome = if reported == "done" {
+        SendOutcome::Done
+    } else if NOT_SENT.contains(&reported.as_str()) {
+        SendOutcome::NotSent
+    } else {
+        SendOutcome::Unknown(detail)
+    };
+    (Sent { outcome, reported }, message)
 }
 
 fn read_json(answer: &Map<String, Value>) -> Result<Map<String, Value>, ReadError> {

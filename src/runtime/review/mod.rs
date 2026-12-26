@@ -3,7 +3,6 @@ mod queue_table;
 mod reply_hook;
 
 use std::{
-    cell::RefCell,
     env,
     io::{self, IsTerminal as _},
     os::unix::fs::PermissionsExt as _,
@@ -13,7 +12,6 @@ use std::{
 };
 
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
-use serde_json::Value;
 
 use self::daemon::{Daemon, DaemonDeps};
 use crate::{
@@ -33,10 +31,7 @@ use crate::{
             with_request, with_worktree,
         },
         time,
-        watch::{
-            SendOutcome,
-            worker::{self, Workers as _},
-        },
+        watch::{SendOutcome, worker},
     },
     infra::{
         alerter,
@@ -46,7 +41,7 @@ use crate::{
         gh::rest::GhRest,
         git::worktree::{Checkout, prepare_worktree},
         harnexus::{
-            Bridge, CallTimeouts, CodexWorkers, Created, NewChat, call_socket_path, create_chat,
+            Bridge, CallTimeouts, Created, NewChat, call_socket_path, create_chat, send_to_thread,
         },
         launchctl::agent_path,
         record::BaseDirectories,
@@ -675,21 +670,13 @@ fn harnexus_bridge(
 }
 
 fn send_to_chat(bridge: &Bridge, sender: &str, thread: &str, prompt: &str) -> Delivery {
-    let message = RefCell::new(String::new());
-    let mut codex = CodexWorkers::new(
-        Box::new(|caller, tool, arguments| {
-            let answer = bridge.call(caller, tool, &arguments);
-            answer
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .clone_into(&mut message.borrow_mut());
-            answer
-        }),
-        Box::new(|| Ok(None)),
+    let (sent, message) = send_to_thread(
+        |caller, tool, arguments| bridge.call(caller, tool, &arguments),
+        sender,
+        thread,
+        prompt,
     );
-    let sent = codex.send(sender, thread, prompt);
-    let reason = format!("{}: {}", sent.reported, message.borrow());
+    let reason = format!("{}: {message}", sent.reported);
     match sent.outcome {
         SendOutcome::Done => Delivery::Sent,
         SendOutcome::NotSent => Delivery::NotSent(reason),
@@ -1073,6 +1060,7 @@ fn pause(stop: &StopRequest, wait: Duration) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
     use std::{
         ffi::OsString,
         fs, iter,
