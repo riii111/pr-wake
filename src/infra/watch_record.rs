@@ -13,7 +13,7 @@ use super::record::{self, BaseDirectories, JsonLayout, ProcessLock, RecordError}
 use crate::app::{
     time,
     watch::{
-        config::WatchConfig,
+        config::{ReviewBots, WatchConfig},
         pr::{PrLink, PrRef},
         state::WatchState,
     },
@@ -62,7 +62,11 @@ impl WatchPaths {
 }
 
 pub(crate) fn load_config(path: &Path) -> Result<WatchConfig, RecordError> {
-    record::load_required_json(path)
+    let mut config: WatchConfig = record::load_required_json(path)?;
+    if let Some(ReviewBots(bots)) = record::load_json(&path.with_file_name("review-bots.json"))? {
+        config.review_bots = bots;
+    }
+    Ok(config)
 }
 
 pub(crate) fn list_links(root: &Path, skip: &HashSet<String>) -> Result<Vec<PrLink>, RecordError> {
@@ -365,6 +369,60 @@ mod tests {
             "{missing:?}"
         );
         assert_eq!(config.account_for("org/pay"), Some("owner"));
+    }
+
+    #[test]
+    fn reload_picks_up_bot_list_changes_and_restores_inline_bots_on_removal() {
+        let root = tempfile::tempdir().expect("create a directory");
+        let path = root.path().join("pr-watch.json");
+        let bots = root.path().join("review-bots.json");
+        fs::write(&path, r#"{"repositories":{},"reviewBots":["claude"]}"#).expect("write config");
+        let logins = || {
+            load_config(&path)
+                .expect("load config")
+                .review_bots
+                .into_iter()
+                .map(|bot| bot.login)
+                .collect::<Vec<_>>()
+        };
+
+        fs::write(&bots, include_str!("../../review-bots.example.json")).expect("write bots");
+
+        assert_eq!(
+            logins(),
+            ["coderabbitai[bot]", "claude[bot]", "example-reviewer[bot]"]
+        );
+
+        fs::write(&bots, "[]").expect("disable bots");
+
+        assert!(logins().is_empty());
+
+        fs::remove_file(bots).expect("remove bot list");
+
+        assert_eq!(logins(), ["claude[bot]"]);
+    }
+
+    #[rstest]
+    #[case::typo(r#"["claud"]"#, "unknown preset")]
+    #[case::duplicate_id(r#"["coderabbit","coderabbit"]"#, "repeats an id")]
+    #[case::duplicate_login(
+        r#"["claude",{"id":"other","name":"Other","login":"Claude[bot]"}]"#,
+        "repeats a login"
+    )]
+    fn invalid_bot_list_identifies_the_file_instead_of_using_the_default(
+        #[case] list: &str,
+        #[case] reason: &str,
+    ) {
+        let root = tempfile::tempdir().expect("create a directory");
+        let path = root.path().join("pr-watch.json");
+        fs::write(&path, r#"{"repositories":{}}"#).expect("write config");
+        let bots = root.path().join("review-bots.json");
+        fs::write(&bots, list).expect("write bots");
+
+        let error = load_config(&path).expect_err("invalid bot list");
+
+        assert!(error.to_string().contains("review-bots.json"));
+        assert!(error.to_string().contains(reason));
     }
 
     fn link_of(number: u64, worker: &str) -> PrLink {

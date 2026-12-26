@@ -61,6 +61,35 @@ T3 Codeのスレッドへは`t3` CLIで送るため、送信元の登録は要�
 
 監視状況は`pr-wake watch status`で確認できる。
 
+### レビューBotを追加・削除する
+
+監視するレビューBotを変えるときは、`pr-watch.json`と同じディレクトリに`review-bots.json`を置く。
+通常の保存先は`~/.config/harnexus/review-bots.json`。
+[設定例](review-bots.example.json)をコピーし、使うBotだけを配列に残す。変更は次の監視周期から反映される。
+
+```json
+[
+  "coderabbit",
+  "claude",
+  { "id": "example", "name": "Example Review", "login": "example-reviewer[bot]" }
+]
+```
+
+CodeRabbitとClaudeは名前だけで指定できる。ほかのBotを追加するときは末尾の例を複製して、次の3項目を書き換える。
+
+| 項目 | 指定する値 |
+|---|---|
+| `id` | 監視履歴に使う固有のID。英小文字・数字・ハイフンを使い、同じBotでは変えない |
+| `name` | 通知に表示する名前 |
+| `login` | GitHubのコメント投稿者のログイン名。`[bot]`も含めて指定する |
+
+このファイルがあると、`pr-watch.json`の`reviewBots`に代わって配列全体を使う。移行後は`reviewBots`を省略できる。
+両方に設定を残す場合は、どちらも検証される。既定のBot名の誤記や`id`・`login`の重複があると、修正するまで監視が止まる。
+ファイルがなければ従来の`reviewBots`を使い、そちらも省略するとCodeRabbitだけを使う。
+
+`[]`にするとBot専用の判定を無効にする。リストから外したBotのコメントは通常のコメントとして扱う。
+投稿自体を無視するときは、`pr-watch.json`の`ignore`に`{"author": "example-reviewer[bot]"}`を追加する。
+
 ### マージの通知
 
 既にワーカーと紐づいたPRのマージを、別の統括チャットへ知らせる。
