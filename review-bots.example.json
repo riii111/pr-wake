@@ -1,0 +1,9 @@
+[
+  "coderabbit",
+  "claude",
+  {
+    "id": "example",
+    "name": "Example Review",
+    "login": "example-reviewer[bot]"
+  }
+]
