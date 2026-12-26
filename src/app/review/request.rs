@@ -1,6 +1,13 @@
 use std::collections::BTreeMap;
 
-use super::state::{CachedPr, Found};
+use super::state::Found;
+
+pub(crate) type PrCache = BTreeMap<String, CachedPr>;
+
+pub(crate) struct CachedPr {
+    updated_at: String,
+    found: Found,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SearchHit {
@@ -27,12 +34,6 @@ pub(crate) struct LiveRequest {
     pub(crate) teams: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Pending {
-    pub(crate) found: Vec<Found>,
-    pub(crate) prs: BTreeMap<String, CachedPr>,
-}
-
 const UNKNOWN: &str = "@unknown";
 
 #[must_use]
@@ -52,45 +53,46 @@ pub(crate) fn request_queries(owners: &[String], teams: &[String]) -> Vec<String
 
 pub(crate) fn pending_requests<E>(
     hits: Vec<SearchHit>,
-    cache: &BTreeMap<String, CachedPr>,
+    cache: &mut PrCache,
     login: &str,
     teams: &[String],
     mut requests_of: impl FnMut(&SearchHit) -> Result<(Vec<ReviewRequest>, Option<LiveRequest>), E>,
-) -> Result<Pending, E> {
+) -> Result<Vec<Found>, E> {
     // A later search may answer for the same PR again, so the hits are keyed by PR and the later one is kept.
     let hits = hits
         .into_iter()
         .map(|hit| (pr_key(&hit.repo, hit.number), hit))
         .collect::<BTreeMap<_, _>>();
 
-    let mut pending = Pending {
-        found: Vec::with_capacity(hits.len()),
-        prs: BTreeMap::new(),
-    };
-    for (key, hit) in hits {
-        let cached = cache
-            .get(&key)
+    let mut pending = Vec::with_capacity(hits.len());
+    let mut updates = Vec::new();
+    for (key, hit) in &hits {
+        if let Some(cached) = cache
+            .get(key)
             .filter(|cached| cached.updated_at == hit.updated_at)
-            .and_then(|cached| cached.found.clone());
-        let found = if let Some(found) = cached {
-            found
-        } else {
-            let (requests, live) = requests_of(&hit)?;
-            current_request(&requests, live.as_ref(), &hit, login, teams)
-        };
+        {
+            pending.push(Found {
+                title: hit.title.clone(),
+                ..cached.found.clone()
+            });
+            continue;
+        }
 
-        pending.found.push(Found {
-            title: hit.title.clone(),
-            ..found.clone()
-        });
-        pending.prs.insert(
-            key,
+        let (requests, live) = requests_of(hit)?;
+        let found = current_request(&requests, live.as_ref(), hit, login, teams);
+        pending.push(found.clone());
+        updates.push((
+            key.clone(),
             CachedPr {
-                updated_at: hit.updated_at,
-                found: Some(found),
+                updated_at: hit.updated_at.clone(),
+                found,
             },
-        );
+        ));
     }
+
+    // A failed lookup must leave the previous poll's cache intact.
+    cache.retain(|key, _| hits.contains_key(key));
+    cache.extend(updates);
     Ok(pending)
 }
 
@@ -410,9 +412,10 @@ mod tests {
             Ok((events.borrow().clone(), None))
         };
 
+        let mut cache = PrCache::new();
         let first = pending_requests(
             vec![hit("acme/app", 3, "10:00")],
-            &BTreeMap::new(),
+            &mut cache,
             "me",
             &[],
             read,
@@ -420,7 +423,7 @@ mod tests {
         .expect("first poll");
         let unchanged = pending_requests(
             vec![hit("acme/app", 3, "10:00")],
-            &first.prs,
+            &mut cache,
             "me",
             &[],
             read,
@@ -431,7 +434,7 @@ mod tests {
 
         let updated = pending_requests(
             vec![hit("acme/app", 3, "11:00")],
-            &unchanged.prs,
+            &mut cache,
             "me",
             &[],
             read,
@@ -442,14 +445,14 @@ mod tests {
         assert_eq!(keys(&unchanged), ["acme/app#3@7"]);
         assert_eq!(reads_before_update, 1);
         assert_eq!(keys(&updated), ["acme/app#3@8"]);
-        assert_eq!(updated.found[0].requester.as_deref(), Some("sato"));
+        assert_eq!(updated[0].requester.as_deref(), Some("sato"));
     }
 
     #[test]
     fn pending_pr_no_event_names_is_kept_under_an_unknown_request() {
         let pending = pending_requests(
             vec![hit("Acme/App", 3, "u")],
-            &BTreeMap::new(),
+            &mut PrCache::new(),
             "me",
             &[],
             |_| Ok::<_, String>((Vec::new(), None)),
@@ -457,7 +460,7 @@ mod tests {
         .expect("poll");
 
         assert_eq!(keys(&pending), ["acme/app#3@unknown"]);
-        assert_eq!(pending.found[0].repo, "Acme/App");
+        assert_eq!(pending[0].repo, "Acme/App");
     }
 
     #[test]
@@ -467,7 +470,7 @@ mod tests {
 
         let pending = pending_requests(
             vec![hit("acme/app", 3, "u"), later],
-            &BTreeMap::new(),
+            &mut PrCache::new(),
             "me",
             &[],
             |_| Ok::<_, String>((vec![direct(7, "tanaka", "me")], None)),
@@ -475,20 +478,33 @@ mod tests {
         .expect("poll");
 
         assert_eq!(keys(&pending), ["acme/app#3@7"]);
-        assert_eq!(pending.found[0].title, "Renamed");
+        assert_eq!(pending[0].title, "Renamed");
     }
 
     #[test]
-    fn failed_event_read_fails_the_poll() {
+    fn failed_event_read_keeps_the_previous_cache() {
+        let mut cache = PrCache::new();
+        pending_requests(vec![hit("acme/app", 1, "u")], &mut cache, "me", &[], |_| {
+            Ok::<_, String>((Vec::new(), None))
+        })
+        .expect("first poll");
+
         let pending = pending_requests(
-            vec![hit("acme/app", 3, "u")],
-            &BTreeMap::new(),
+            vec![hit("acme/app", 2, "u"), hit("acme/app", 3, "u")],
+            &mut cache,
             "me",
             &[],
-            |_| Err::<(Vec<ReviewRequest>, Option<LiveRequest>), _>("HTTP 502".to_owned()),
+            |hit| {
+                if hit.number == 2 {
+                    Ok((Vec::new(), None))
+                } else {
+                    Err("HTTP 502".to_owned())
+                }
+            },
         );
 
         assert_eq!(pending, Err("HTTP 502".to_owned()));
+        assert_eq!(cache.into_keys().collect::<Vec<_>>(), ["acme/app#1"]);
     }
 
     #[rstest::rstest]
@@ -554,11 +570,7 @@ mod tests {
         }
     }
 
-    fn keys(pending: &Pending) -> Vec<&str> {
-        pending
-            .found
-            .iter()
-            .map(|found| found.key.as_str())
-            .collect()
+    fn keys(pending: &[Found]) -> Vec<&str> {
+        pending.iter().map(|found| found.key.as_str()).collect()
     }
 }

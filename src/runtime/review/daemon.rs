@@ -23,7 +23,8 @@ use crate::{
         notice::Selection,
         parse_pr_ref,
         request::{
-            SearchHit, current_request, pending_requests, pr_key, request_queries, still_requested,
+            PrCache, SearchHit, current_request, pending_requests, pr_key, request_queries,
+            still_requested,
         },
         selection::{SelectedOutcome, SelectionRecord, is_selection_id},
         state::{Found, PendingDigest, Request, ReviewState, Status},
@@ -128,8 +129,6 @@ impl<'deps> Daemon<'deps> {
     pub(super) fn recover(&self) -> Result<(), String> {
         let mut state = self.lock_state();
         state.recover((self.deps.now)());
-        // The cache names each PR's request as the previous config resolved it, so the first poll reads them all again.
-        state.prs.clear();
         let saved = self.save(&state);
         drop(state);
         saved?;
@@ -139,6 +138,7 @@ impl<'deps> Daemon<'deps> {
 
     fn poll_loop(&self) -> Result<(), String> {
         let interval = self.poll_interval();
+        let mut cache = PrCache::new();
         let mut failures = 0;
         loop {
             // Checked before each poll, so no poll runs on a program replaced while it slept.
@@ -148,7 +148,7 @@ impl<'deps> Daemon<'deps> {
                 return Err(REPLACED.to_owned());
             }
 
-            let delay = match self.poll_once() {
+            let delay = match self.poll_once(&mut cache) {
                 Ok(()) => {
                     failures = 0;
                     interval
@@ -170,11 +170,8 @@ impl<'deps> Daemon<'deps> {
         }
     }
 
-    pub(super) fn poll_once(&self) -> Result<(), String> {
-        let (login, cache) = {
-            let state = self.lock_state();
-            (state.login.clone(), state.prs.clone())
-        };
+    fn poll_once(&self, cache: &mut PrCache) -> Result<(), String> {
+        let login = self.lock_state().login.clone();
         let github = GhRest {
             run: self.deps.tools.run,
             gh: &self.deps.tools.commands.gh,
@@ -198,7 +195,7 @@ impl<'deps> Daemon<'deps> {
         }
         // Only a batch queues requests for a later choice, so only then is each one named after the reviewers GitHub asks now.
         let live_targets = config.batches.is_some();
-        let pending = pending_requests(hits, &cache, &login, &config.teams, |hit| {
+        let pending = pending_requests(hits, cache, &login, &config.teams, |hit| {
             let requests = github.review_requests(&hit.repo, hit.number)?;
             let live = live_targets
                 .then(|| {
@@ -212,12 +209,11 @@ impl<'deps> Daemon<'deps> {
         .map_err(|error| self.record_error(error))?;
 
         let now = (self.deps.now)();
-        let pending_count = pending.found.len();
+        let pending_count = pending.len();
         let mut state = self.lock_state();
         let baseline = state.is_new();
-        let added = state.apply_poll(pending.found, now, baseline);
+        let added = state.apply_poll(pending, now, baseline);
         state.login = Some(login);
-        state.prs = pending.prs;
         state.last_poll = Some(now);
         state.last_error = None;
         let saved = self.save(&state);
@@ -1365,7 +1361,8 @@ mod tests {
                 ..Setup::default()
             },
             |daemon, _| {
-                daemon.poll_once().expect("poll before the batch");
+                let mut cache = PrCache::new();
+                daemon.poll_once(&mut cache).expect("poll before the batch");
                 daemon.batch_once();
             },
         );
@@ -1395,7 +1392,8 @@ mod tests {
         fixture.request("acme/app", 1, &[requested(10, "tanaka")]);
 
         fixture.with_daemon(&Setup::default(), |daemon, stop| {
-            daemon.poll_once().expect("poll");
+            let mut cache = PrCache::new();
+            daemon.poll_once(&mut cache).expect("poll");
             assert_eq!(
                 daemon.queued_count(),
                 0,
@@ -1404,7 +1402,7 @@ mod tests {
 
             notifying(daemon, stop, || {
                 fixture.request("acme/app", 12, &[requested(30, "sato")]);
-                daemon.poll_once().expect("poll");
+                daemon.poll_once(&mut cache).expect("poll");
                 fixture.wait_status("acme/app#12@30", Status::Launched);
             });
         });
@@ -1445,20 +1443,21 @@ mod tests {
         ];
 
         fixture.with_daemon(&Setup::default(), |daemon, stop| {
-            daemon.poll_once().expect("baseline poll");
+            let mut cache = PrCache::new();
+            daemon.poll_once(&mut cache).expect("baseline poll");
             notifying(daemon, stop, || {
                 fixture.request("acme/app", 12, &first);
-                daemon.poll_once().expect("poll the request");
+                daemon.poll_once(&mut cache).expect("poll the request");
                 fixture.wait_status("acme/app#12@30", Status::Launched);
 
                 fixture.set_head(LATER);
                 fixture.request("acme/app", 12, &second);
-                daemon.poll_once().expect("poll the re-request");
+                daemon.poll_once(&mut cache).expect("poll the re-request");
                 fixture.wait_status("acme/app#12@31", Status::Launched);
 
                 fixture.request("acme/app", 12, &third);
                 daemon
-                    .poll_once()
+                    .poll_once(&mut cache)
                     .expect("poll the re-request of the same head");
                 fixture.wait_status("acme/app#12@32", Status::Launched);
             });
@@ -1499,10 +1498,11 @@ mod tests {
         fixture.set_creation(Created::Unknown("unknown: no answer".to_owned()));
 
         fixture.with_daemon(&Setup::default(), |daemon, stop| {
-            daemon.poll_once().expect("baseline poll");
+            let mut cache = PrCache::new();
+            daemon.poll_once(&mut cache).expect("baseline poll");
             notifying(daemon, stop, || {
                 fixture.request("acme/app", 12, &[requested(30, "sato")]);
-                daemon.poll_once().expect("poll the request");
+                daemon.poll_once(&mut cache).expect("poll the request");
                 fixture.wait_status("acme/app#12@30", Status::Failed);
             });
         });
@@ -1542,15 +1542,16 @@ mod tests {
                 ..Setup::default()
             },
             |daemon, stop| {
-                daemon.poll_once().expect("baseline poll");
+                let mut cache = PrCache::new();
+                daemon.poll_once(&mut cache).expect("baseline poll");
                 notifying(daemon, stop, || {
                     fixture.request("acme/app", 12, &[requested(30, "sato")]);
-                    daemon.poll_once().expect("poll the request");
+                    daemon.poll_once(&mut cache).expect("poll the request");
                     fixture.wait_status("acme/app#12@30", Status::Launched);
                     fixture.link_chat("acme/app", 12, "review-chat");
 
                     fixture.request("acme/app", 1, &[requested(10, "tanaka")]);
-                    daemon.poll_once().expect("poll the other PR");
+                    daemon.poll_once(&mut cache).expect("poll the other PR");
                     fixture.wait_status("acme/app#1@10", Status::Notifying);
 
                     fixture.request(
@@ -1558,7 +1559,7 @@ mod tests {
                         12,
                         &[requested(30, "sato"), requested(31, "sato")],
                     );
-                    daemon.poll_once().expect("poll the re-request");
+                    daemon.poll_once(&mut cache).expect("poll the re-request");
                     fixture.wait_status("acme/app#12@31", Status::Launched);
                     closed.lock().expect("read the closes").clone()
                 })
@@ -1579,10 +1580,11 @@ mod tests {
         fixture.link_chat("acme/app", 12, "review-chat");
 
         fixture.with_daemon(&Setup::default(), |daemon, stop| {
-            daemon.poll_once().expect("baseline poll");
+            let mut cache = PrCache::new();
+            daemon.poll_once(&mut cache).expect("baseline poll");
             notifying(daemon, stop, || {
                 fixture.request("acme/app", 12, &[requested(30, "sato")]);
-                daemon.poll_once().expect("poll");
+                daemon.poll_once(&mut cache).expect("poll");
                 fixture.wait_status("acme/app#12@30", Status::Launched);
             });
         });
@@ -1621,10 +1623,11 @@ mod tests {
             fixture.set_delivery(delivery);
 
             let queued = fixture.with_daemon(&Setup::default(), |daemon, stop| {
-                daemon.poll_once().expect("baseline poll");
+                let mut cache = PrCache::new();
+                daemon.poll_once(&mut cache).expect("baseline poll");
                 notifying(daemon, stop, || {
                     fixture.request("acme/app", 12, &[requested(30, "sato")]);
-                    daemon.poll_once().expect("poll the request");
+                    daemon.poll_once(&mut cache).expect("poll the request");
                     fixture.wait_status("acme/app#12@30", Status::Launched);
                     fixture.link_chat("acme/app", 12, "review-chat");
 
@@ -1633,10 +1636,10 @@ mod tests {
                         12,
                         &[requested(30, "sato"), requested(31, "sato")],
                     );
-                    daemon.poll_once().expect("poll the re-request");
+                    daemon.poll_once(&mut cache).expect("poll the re-request");
                     fixture.wait_status("acme/app#12@31", Status::Failed);
                 });
-                daemon.poll_once().expect("poll again");
+                daemon.poll_once(&mut cache).expect("poll again");
                 daemon.queued_count()
             });
 
@@ -1680,13 +1683,14 @@ mod tests {
             fixture.answer(answer);
 
             let queued = fixture.with_daemon(&Setup::default(), |daemon, stop| {
-                daemon.poll_once().expect("baseline poll");
+                let mut cache = PrCache::new();
+                daemon.poll_once(&mut cache).expect("baseline poll");
                 notifying(daemon, stop, || {
                     fixture.request("acme/app", 1, &[requested(10, "tanaka")]);
-                    daemon.poll_once().expect("poll");
+                    daemon.poll_once(&mut cache).expect("poll");
                     fixture.wait_status("acme/app#1@10", expected);
                 });
-                daemon.poll_once().expect("poll again");
+                daemon.poll_once(&mut cache).expect("poll again");
                 daemon.queued_count()
             });
 
@@ -1714,10 +1718,11 @@ mod tests {
                 ..Setup::default()
             },
             |daemon, stop| {
-                daemon.poll_once().expect("baseline poll");
+                let mut cache = PrCache::new();
+                daemon.poll_once(&mut cache).expect("baseline poll");
                 notifying(daemon, stop, || {
                     fixture.request("acme/app", 12, &[requested(30, "sato")]);
-                    daemon.poll_once().expect("poll");
+                    daemon.poll_once(&mut cache).expect("poll");
                     fixture.wait_status("acme/app#12@30", Status::Launched);
                 });
             },
@@ -1753,10 +1758,11 @@ mod tests {
         });
 
         fixture.with_daemon(&Setup::default(), |daemon, stop| {
-            daemon.poll_once().expect("baseline poll");
+            let mut cache = PrCache::new();
+            daemon.poll_once(&mut cache).expect("baseline poll");
             notifying(daemon, stop, || {
                 fixture.request("acme/app", 12, &[requested(30, "sato")]);
-                daemon.poll_once().expect("poll");
+                daemon.poll_once(&mut cache).expect("poll");
                 fixture.wait_status("acme/app#12@30", Status::Failed);
             });
         });
@@ -1789,10 +1795,11 @@ mod tests {
                 ..Setup::default()
             },
             |daemon, stop| {
-                daemon.poll_once().expect("baseline poll");
+                let mut cache = PrCache::new();
+                daemon.poll_once(&mut cache).expect("baseline poll");
                 notifying(daemon, stop, || {
                     fixture.request("acme/app", 1, &[requested(10, "tanaka")]);
-                    daemon.poll_once().expect("poll");
+                    daemon.poll_once(&mut cache).expect("poll");
                     wait_for(|| {
                         fixture.state().requests["acme/app#1@10"]
                             .error
@@ -1872,22 +1879,23 @@ mod tests {
                     ..Setup::default()
                 },
                 |daemon, stop| {
-                    daemon.poll_once().expect("baseline poll");
+                    let mut cache = PrCache::new();
+                    daemon.poll_once(&mut cache).expect("baseline poll");
                     let queued = if late { 3 } else { 4 };
                     for number in 1..=queued {
                         fixture.request("acme/app", number, &[requested(number * 10, "tanaka")]);
                     }
-                    daemon.poll_once().expect("poll");
+                    daemon.poll_once(&mut cache).expect("poll");
                     notifying(daemon, stop, || {
                         if late {
                             fixture.wait_status("acme/app#3@30", Status::Notifying);
                             fixture.request("acme/app", 4, &[requested(40, "tanaka")]);
-                            daemon.poll_once().expect("poll the new request");
+                            daemon.poll_once(&mut cache).expect("poll the new request");
                         }
                         if slow_close {
                             wait_for(|| closing.load(Ordering::SeqCst));
                             for _ in 0..5 {
-                                daemon.poll_once().expect("poll while closing");
+                                daemon.poll_once(&mut cache).expect("poll while closing");
                                 thread::sleep(Duration::from_millis(10));
                             }
                             released.store(true, Ordering::SeqCst);
@@ -2022,13 +2030,14 @@ mod tests {
         };
 
         fixture.with_daemon(&setup, |daemon, _| {
+            let mut cache = PrCache::new();
             daemon.batch_once();
             assert_eq!(fixture.state().last_batch, None);
-            assert!(daemon.poll_once().is_err());
+            assert!(daemon.poll_once(&mut cache).is_err());
             daemon.batch_once();
             assert_eq!(fixture.state().last_batch, None);
             fixture.overrides.lock().expect("clear failure").clear();
-            daemon.poll_once().expect("poll after failure");
+            daemon.poll_once(&mut cache).expect("poll after failure");
             daemon.batch_once();
             daemon.batch_once();
         });
@@ -2054,8 +2063,9 @@ mod tests {
                 ..Setup::default()
             },
             |daemon, _| {
+                let mut cache = PrCache::new();
                 daemon.batch_once();
-                daemon.poll_once().expect("baseline poll");
+                daemon.poll_once(&mut cache).expect("baseline poll");
                 daemon.batch_once();
             },
         );
@@ -2086,7 +2096,8 @@ mod tests {
         };
 
         fixture.with_daemon(&setup, |daemon, _| {
-            daemon.poll_once().expect("poll before the batch");
+            let mut cache = PrCache::new();
+            daemon.poll_once(&mut cache).expect("poll before the batch");
             daemon.batch_once();
         });
         *clock.lock().expect("move the clock") = tokyo("2026-11-18T10:55:00");
@@ -2140,7 +2151,8 @@ mod tests {
                 ..Setup::default()
             },
             |daemon, _| {
-                daemon.poll_once().expect("poll before the batch");
+                let mut cache = PrCache::new();
+                daemon.poll_once(&mut cache).expect("poll before the batch");
                 daemon.batch_once();
             },
         );
@@ -2176,7 +2188,8 @@ mod tests {
         });
 
         fixture.with_daemon(&setup, |daemon, _| {
-            daemon.poll_once().expect("poll before the batch");
+            let mut cache = PrCache::new();
+            daemon.poll_once(&mut cache).expect("poll before the batch");
             daemon.batch_once();
         });
         let kept = fixture.state().pending_digests.len();
@@ -2204,12 +2217,14 @@ mod tests {
         };
 
         fixture.with_daemon(&setup, |daemon, _| {
-            daemon.poll_once().expect("poll before the batch");
+            let mut cache = PrCache::new();
+            daemon.poll_once(&mut cache).expect("poll before the batch");
             daemon.batch_once();
         });
         fixture.request("acme/app", 5, &[requested(50, "sato")]);
         fixture.with_daemon(&setup, |daemon, _| {
-            daemon.poll_once().expect("poll the new request");
+            let mut cache = PrCache::new();
+            daemon.poll_once(&mut cache).expect("poll the new request");
             daemon.batch_once();
         });
 
@@ -2278,8 +2293,9 @@ mod tests {
                         ..Setup::default()
                     },
                     |daemon, _| {
+                        let mut cache = PrCache::new();
                         if scheduled {
-                            daemon.poll_once().expect("poll before the batch");
+                            daemon.poll_once(&mut cache).expect("poll before the batch");
                         }
                         match case {
                             "withdrawn" => fixture.set_live(live("open", &[], &[])),
@@ -2731,6 +2747,7 @@ mod tests {
                     ..Setup::default()
                 },
                 |daemon, _| {
+                    let mut cache = PrCache::new();
                     thread::scope(|scope| {
                         let batch = scope.spawn(|| daemon.batch_once());
                         wait_for(|| looking.load(Ordering::SeqCst));
@@ -2740,7 +2757,9 @@ mod tests {
                             &[requested(30, "sato"), requested(31, "sato")],
                         );
                         if polled {
-                            daemon.poll_once().expect("poll during the lookup");
+                            daemon
+                                .poll_once(&mut cache)
+                                .expect("poll during the lookup");
                         }
                         released.store(true, Ordering::SeqCst);
                         batch.join().expect("join the batch");
@@ -2854,15 +2873,21 @@ mod tests {
                 .to_string();
 
         fixture.with_daemon(&Setup::default(), |daemon, _| {
-            daemon.poll_once().expect("baseline poll");
+            let mut cache = PrCache::new();
+            daemon.poll_once(&mut cache).expect("baseline poll");
             fixture.request("acme/app", 12, &[direct.clone(), team.clone()]);
-            daemon.poll_once().expect("poll both requests");
+            daemon.poll_once(&mut cache).expect("poll both requests");
             fixture.request("acme/app", 12, &[direct, team, removed]);
-            daemon.poll_once().expect("poll after the team's removal");
+            daemon
+                .poll_once(&mut cache)
+                .expect("poll after the team's removal");
+            daemon.poll_once(&mut cache).expect("poll unchanged PR");
         });
 
         let keys = fixture.state().requests.into_keys().collect::<Vec<_>>();
         assert_eq!(keys, ["acme/app#12@20"]);
+        let events = "gh api --paginate repos/acme/app/issues/12/events";
+        assert_eq!(fixture.count_calls(events), 2);
         assert_eq!(
             fixture.calls_starting("gh api repos/acme/app/pulls/12"),
             Vec::<String>::new()
@@ -2871,14 +2896,18 @@ mod tests {
         // Restarted with batches while the PR is unchanged, so only the restart makes the cached event 20 be read again.
         fixture.config.batches = Fixture::batched().config.batches;
         fixture.with_daemon(&Setup::default(), |daemon, _| {
+            let mut cache = PrCache::new();
             daemon.recover().expect("recover on the restart");
-            daemon.poll_once().expect("poll after the restart");
+            daemon
+                .poll_once(&mut cache)
+                .expect("poll after the restart");
         });
         let queued = queue(&fixture.state())
             .into_iter()
             .map(|entry| entry.key)
             .collect::<Vec<_>>();
 
+        assert_eq!(fixture.count_calls(events), 3);
         assert_eq!(queued, ["acme/app#12@10"]);
         assert_eq!(fixture.status("acme/app#12@20"), Status::Withdrawn);
     }
@@ -2992,7 +3021,9 @@ mod tests {
             ])
             .to_string();
 
-            let polled = fixture.with_daemon(&Setup::default(), |daemon, _| daemon.poll_once());
+            let polled = fixture.with_daemon(&Setup::default(), |daemon, _| {
+                daemon.poll_once(&mut PrCache::new())
+            });
 
             assert_eq!(polled, Ok(()), "case: {name}");
             assert_eq!(
