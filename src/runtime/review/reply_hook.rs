@@ -46,7 +46,7 @@ pub(super) fn denial(event: &Value, watch_state: &Path) -> Result<Option<Value>,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infra::record::{self, JsonLayout};
+    use crate::infra::record;
 
     #[test]
     fn install_preserves_other_hooks_and_updates_its_own_without_duplicates() {
@@ -54,7 +54,7 @@ mod tests {
         let path = home.path().join(".codex/hooks.json");
         let existing = json!({"matcher": SEND_TO_THREAD, "hooks": [{"type": "command", "command": "other hook"}]});
         let config = json!({"hooks": {"PreToolUse": [existing]}});
-        record::save_json(&path, &config, JsonLayout::TwoSpacesAndNewline).expect("write hooks");
+        record::save_json(&path, &config).expect("write hooks");
 
         let state = home.path().join("watcher's state");
         install(home.path(), "/old/pr-wake", &state).expect("install hook");
@@ -65,6 +65,7 @@ mod tests {
         let hooks = installed["hooks"]["PreToolUse"]
             .as_array()
             .expect("hook groups");
+
         assert_eq!(hooks.len(), 2);
         assert_eq!(hooks[0], existing);
         assert_eq!(
@@ -80,6 +81,7 @@ mod tests {
     fn only_the_registered_sender_is_rejected() {
         let state = tempfile::tempdir().expect("temporary state");
         let call = |target| json!({"tool_input": {"threadId": target}});
+
         assert_eq!(denial(&call("sender"), state.path()), Ok(None));
         watch_record::record_sender(state.path(), "sender", "2026-11-26T00:00:00Z")
             .expect("record sender");

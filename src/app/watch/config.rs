@@ -65,8 +65,8 @@ pub(crate) struct QuietHours {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ConfigFile {
     repositories: BTreeMap<String, Repository>,
-    #[serde(default = "default_review_bots")]
-    review_bots: Vec<ConfiguredBot>,
+    #[serde(default)]
+    review_bots: ReviewBots,
     #[serde(default)]
     ignore: Vec<IgnoreRule>,
     #[serde(default = "default_poll_interval")]
@@ -81,8 +81,9 @@ struct ConfigFile {
     instructions: Option<String>,
 }
 
-// A preset by name, or a bot described in full.
-struct ConfiguredBot(ReviewBot);
+#[derive(Deserialize)]
+#[serde(try_from = "Vec<ReviewBot>")]
+pub(crate) struct ReviewBots(pub(crate) Vec<ReviewBot>);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -174,19 +175,6 @@ impl TryFrom<ConfigFile> for WatchConfig {
             })
             .collect::<Result<_, _>>()?;
 
-        let review_bots = file
-            .review_bots
-            .into_iter()
-            .map(|ConfiguredBot(bot)| bot)
-            .collect::<Vec<_>>();
-        if repeats(review_bots.iter().map(|bot| bot.id.clone())) {
-            return Err("reviewBots repeats an id".to_owned());
-        }
-        // A comment is credited to one bot by its login, so two bots cannot share one.
-        if repeats(review_bots.iter().map(|bot| bot.login.to_lowercase())) {
-            return Err("reviewBots repeats a login".to_owned());
-        }
-
         if file.poll_interval_seconds < MIN_POLL_INTERVAL {
             return Err(format!(
                 "pollIntervalSeconds must be at least {MIN_POLL_INTERVAL}"
@@ -210,7 +198,7 @@ impl TryFrom<ConfigFile> for WatchConfig {
 
         Ok(Self {
             repositories,
-            review_bots,
+            review_bots: file.review_bots.0,
             ignore: file.ignore,
             poll_interval_seconds: file.poll_interval_seconds,
             idle_interval_seconds: file.idle_interval_seconds,
@@ -221,10 +209,32 @@ impl TryFrom<ConfigFile> for WatchConfig {
     }
 }
 
-impl<'de> Deserialize<'de> for ConfiguredBot {
+impl Default for ReviewBots {
+    fn default() -> Self {
+        Self(vec![reviewers::coderabbit()])
+    }
+}
+
+impl TryFrom<Vec<ReviewBot>> for ReviewBots {
+    type Error = String;
+
+    fn try_from(bots: Vec<ReviewBot>) -> Result<Self, Self::Error> {
+        if repeats(bots.iter().map(|bot| bot.id.clone())) {
+            return Err("reviewBots repeats an id".to_owned());
+        }
+        // A comment is credited to one bot by its login, so two bots cannot share one.
+        if repeats(bots.iter().map(|bot| bot.login.to_lowercase())) {
+            return Err("reviewBots repeats a login".to_owned());
+        }
+
+        Ok(Self(bots))
+    }
+}
+
+impl<'de> Deserialize<'de> for ReviewBot {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         match Value::deserialize(deserializer)? {
-            Value::String(name) => reviewers::preset(&name).map(Self).ok_or_else(|| {
+            Value::String(name) => reviewers::preset(&name).ok_or_else(|| {
                 D::Error::custom(format!(
                     "unknown preset {name:?}, expected one of {}",
                     PRESETS.map(|(preset, _)| preset).join(", ")
@@ -232,7 +242,7 @@ impl<'de> Deserialize<'de> for ConfiguredBot {
             }),
             // Read on its own, so an error inside the bot still names the field it is in.
             described => serde_path_to_error::deserialize::<_, DescribedBot>(described)
-                .map(|bot| Self(bot.into()))
+                .map(Self::from)
                 .map_err(D::Error::custom),
         }
     }
@@ -256,10 +266,6 @@ impl From<DescribedBot> for ReviewBot {
             severity: bot.severity,
         }
     }
-}
-
-fn default_review_bots() -> Vec<ConfiguredBot> {
-    vec![ConfiguredBot(reviewers::coderabbit())]
 }
 
 const fn default_poll_interval() -> u64 {
@@ -405,24 +411,16 @@ mod tests {
     }
 
     #[test]
-    fn repositories_are_found_without_case() {
-        let config = parse(&json!({
-            "repositories": { "Org/Pay": { "account": "owner" } },
-        }))
-        .expect("parse the config");
-
-        assert_eq!(config.account_for("org/PAY"), Some("owner"));
-        assert_eq!(config.account_for("org/other"), None);
-    }
-
-    #[test]
     fn owner_patterns_include_future_repositories_and_allow_exact_overrides() {
         let config = parse(&json!({"repositories": {
             "Org/*": {"account": "owner"},
-            "org/private": {"account": "other"}
+            "org/private": {"account": "other"},
+            "Solo/Pay": {"account": "solo"}
         }}))
         .expect("parse the config");
 
+        assert_eq!(config.account_for("solo/PAY"), Some("solo"));
+        assert_eq!(config.account_for("solo/other"), None);
         assert_eq!(config.account_for("ORG/new-repo"), Some("owner"));
         assert_eq!(config.account_for("org/private"), Some("other"));
         assert_eq!(config.account_for("other/new-repo"), None);
@@ -473,6 +471,7 @@ mod tests {
             .into_iter()
             .map(|bot| bot.status)
             .collect::<Vec<_>>();
+
         assert_eq!(
             statuses,
             [Some(BotProgress::CheckRun("Other Review".to_owned()))]

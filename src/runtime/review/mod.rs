@@ -3,7 +3,6 @@ mod queue_table;
 mod reply_hook;
 
 use std::{
-    cell::RefCell,
     env,
     io::{self, IsTerminal as _},
     os::unix::fs::PermissionsExt as _,
@@ -13,7 +12,6 @@ use std::{
 };
 
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
-use serde_json::Value;
 
 use self::daemon::{Daemon, DaemonDeps};
 use crate::{
@@ -33,10 +31,7 @@ use crate::{
             with_request, with_worktree,
         },
         time,
-        watch::{
-            SendOutcome,
-            worker::{self, Workers as _},
-        },
+        watch::{SendOutcome, worker},
     },
     infra::{
         alerter,
@@ -46,7 +41,7 @@ use crate::{
         gh::rest::GhRest,
         git::worktree::{Checkout, prepare_worktree},
         harnexus::{
-            Bridge, CallTimeouts, CodexWorkers, Created, NewChat, call_socket_path, create_chat,
+            Bridge, CallTimeouts, Created, NewChat, call_socket_path, create_chat, send_to_thread,
         },
         launchctl::agent_path,
         record::BaseDirectories,
@@ -397,12 +392,6 @@ pub(crate) fn link(
         ));
     }
     let thread = caller?;
-    if worker::is_t3_worker(&thread) {
-        return Err(
-            "pr-wake review link is for the Codex App chat the review opened, not a T3 Code thread"
-                .to_owned(),
-        );
-    }
     review_record::record_chat(
         &env.paths,
         &ReviewChat {
@@ -681,21 +670,13 @@ fn harnexus_bridge(
 }
 
 fn send_to_chat(bridge: &Bridge, sender: &str, thread: &str, prompt: &str) -> Delivery {
-    let message = RefCell::new(String::new());
-    let mut codex = CodexWorkers::new(
-        Box::new(|caller, tool, arguments| {
-            let answer = bridge.call(caller, tool, &arguments);
-            answer
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .clone_into(&mut message.borrow_mut());
-            answer
-        }),
-        Box::new(|| Ok(None)),
+    let (sent, message) = send_to_thread(
+        |caller, tool, arguments| bridge.call(caller, tool, &arguments),
+        sender,
+        thread,
+        prompt,
     );
-    let sent = codex.send(sender, thread, prompt);
-    let reason = format!("{}: {}", sent.reported, message.borrow());
+    let reason = format!("{}: {message}", sent.reported);
     match sent.outcome {
         SendOutcome::Done => Delivery::Sent,
         SendOutcome::NotSent => Delivery::NotSent(reason),
@@ -1079,6 +1060,7 @@ fn pause(stop: &StopRequest, wait: Duration) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
     use std::{
         ffi::OsString,
         fs, iter,
@@ -1244,6 +1226,7 @@ mod tests {
         );
 
         let error = checked.expect_err("the events are unreadable");
+
         assert!(error.starts_with("issue events of acme/app#3: "), "{error}");
         assert_eq!(
             lines.last().map(String::as_str),
@@ -1339,14 +1322,12 @@ mod tests {
     }
 
     #[rstest::rstest]
-    #[case::other_t3("tanaka", Ok("t3:thread"), Some("not a T3 Code thread"))]
     #[case::other_no_chat(
         "tanaka",
         Err("CODEX_THREAD_ID is not set"),
         Some("CODEX_THREAD_ID is not set")
     )]
     #[case::own_login_case("ME", Ok("review-chat"), None)]
-    #[case::own_t3("me", Ok("t3:thread"), None)]
     #[case::own_no_chat("me", Err("CODEX_THREAD_ID is not set"), None)]
     fn link_skips_own_pr_before_validating_the_chat(
         #[case] author: &str,
@@ -1372,6 +1353,7 @@ mod tests {
             let text = linked.expect("own PR");
             assert!(text.starts_with("skipped acme/app#3"), "{text}");
         }
+
         assert_eq!(
             review_record::load_chat(&home.env.paths, "acme/app", 3).expect("read no chat"),
             None
@@ -1520,6 +1502,7 @@ mod tests {
             0,
         )
         .expect_err("review is stopped");
+
         assert!(error.contains("pr-wake review is not running"), "{error}");
         assert!(
             review_record::take_now_requests(&home.env.paths)
@@ -1724,6 +1707,7 @@ mod tests {
         let Delivery::NotSent(reason) = delivery else {
             panic!("{delivery:?}");
         };
+
         assert!(reason.contains("not_sent: no socket"), "{reason}");
     }
 
@@ -1758,6 +1742,7 @@ mod tests {
         });
         let bridge = Bridge::new(Ok(path), CallTimeouts::STANDARD, StopRequest::default());
         let delivery = send_to_chat(&bridge, "sender", "review-chat", "review again");
+
         assert!(matches!(delivery, Delivery::Sent));
         let calls = server.join().expect("bridge ended");
         assert_eq!(calls.len(), 1);

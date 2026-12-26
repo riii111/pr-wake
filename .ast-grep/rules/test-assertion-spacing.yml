@@ -1,0 +1,33 @@
+id: test-assertion-spacing
+language: Rust
+severity: error
+message: Leave a blank line before the first group of assertions.
+files:
+  - src/**/*.rs
+  - tests/**/*.rs
+utils:
+  assertion:
+    kind: expression_statement
+    regex: '^assert(?:_eq|_ne)?!'
+rule:
+  matches: assertion
+  follows:
+    any:
+      - kind: let_declaration
+      - kind: expression_statement
+  not:
+    follows:
+      matches: assertion
+      stopBy: end
+  inside:
+    kind: block
+    not:
+      regex: '\n[ \t]*\r?\n[ \t]*assert(?:_eq|_ne)?!'
+    inside:
+      kind: function_item
+      follows:
+        kind: attribute_item
+        regex: '^#\[(?:test|(?:rstest::)?rstest)\]'
+        stopBy:
+          not:
+            kind: attribute_item

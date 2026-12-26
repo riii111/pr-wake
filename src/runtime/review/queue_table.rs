@@ -157,6 +157,7 @@ mod tests {
         entries[0].url = "https://github.com/org/repo/pull/123".into();
         entries[0].review_thread = Some("test-thread".into());
         let plain = plain_links(&entries);
+
         assert!(plain.contains(&entries[0].url));
         assert!(plain.contains("codex://threads/test-thread"));
         let table = render(&entries, 80, false, None);

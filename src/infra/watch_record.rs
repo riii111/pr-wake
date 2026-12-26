@@ -9,11 +9,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::record::{self, BaseDirectories, JsonLayout, ProcessLock, RecordError};
+use super::record::{self, BaseDirectories, ProcessLock, RecordError};
 use crate::app::{
     time,
     watch::{
-        config::WatchConfig,
+        config::{ReviewBots, WatchConfig},
         pr::{PrLink, PrRef},
         state::WatchState,
     },
@@ -62,7 +62,11 @@ impl WatchPaths {
 }
 
 pub(crate) fn load_config(path: &Path) -> Result<WatchConfig, RecordError> {
-    record::load_required_json(path)
+    let mut config: WatchConfig = record::load_required_json(path)?;
+    if let Some(ReviewBots(bots)) = record::load_json(&path.with_file_name("review-bots.json"))? {
+        config.review_bots = bots;
+    }
+    Ok(config)
 }
 
 pub(crate) fn list_links(root: &Path, skip: &HashSet<String>) -> Result<Vec<PrLink>, RecordError> {
@@ -83,19 +87,11 @@ pub(crate) fn load_link(root: &Path, pr: &PrRef) -> Result<Option<PrLink>, Recor
 
 pub(crate) fn record_link(root: &Path, link: &PrLink) -> Result<(), RecordError> {
     // The running watch alone writes a PR's state and notices the new chat itself, so only the link is written.
-    record::save_json(
-        &pr_directory(root, &link.pr).join(LINK),
-        &stored_link(link),
-        JsonLayout::OneSpace,
-    )
+    record::save_json(&pr_directory(root, &link.pr).join(LINK), &stored_link(link))
 }
 
 pub(crate) fn discover_link(root: &Path, link: &PrLink) -> Result<bool, RecordError> {
-    record::save_new_json(
-        &pr_directory(root, &link.pr).join(LINK),
-        &stored_link(link),
-        JsonLayout::OneSpace,
-    )
+    record::save_new_json(&pr_directory(root, &link.pr).join(LINK), &stored_link(link))
 }
 
 fn stored_link(link: &PrLink) -> StoredLink {
@@ -109,11 +105,7 @@ fn stored_link(link: &PrLink) -> StoredLink {
 }
 
 pub(crate) fn record_sender(root: &Path, thread: &str, at: &str) -> Result<(), RecordError> {
-    record::save_json(
-        &root.join(SENDER),
-        &StoredSender { thread, at },
-        JsonLayout::OneSpace,
-    )
+    record::save_json(&root.join(SENDER), &StoredSender { thread, at })
 }
 
 pub(crate) fn load_sender(root: &Path) -> Result<Option<String>, RecordError> {
@@ -137,7 +129,7 @@ pub(crate) fn save_watch_state(
     pr: &PrRef,
     state: &WatchState,
 ) -> Result<(), RecordError> {
-    record::save_json(&state_path(root, pr), state, JsonLayout::OneSpace)
+    record::save_json(&state_path(root, pr), state)
 }
 
 pub(crate) fn pr_key(pr: &PrRef) -> String {
@@ -201,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_state_is_written_with_one_space_and_read_back_intact() {
+    fn saved_state_round_trips_with_its_recorded_status() {
         let root = tempfile::tempdir().expect("create a directory");
         let saved = WatchState {
             status: WatchStatus::Halted,
@@ -221,11 +213,11 @@ mod tests {
 
         let path = root.path().join("02bff83354bf169d").join("state.json");
         let written = fs::read_to_string(path).expect("read the record");
-        assert!(
-            written.starts_with("{\n \"status\": \"halted\",\n"),
-            "{written}"
-        );
+        let record: Value = serde_json::from_str(&written).expect("parse the record");
+
+        assert_eq!(record["status"], "halted");
         let loaded = load_watch_state(root.path(), &pay(7)).expect("load the state");
+
         assert_eq!(loaded, saved);
     }
 
@@ -263,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn link_is_written_with_one_space_and_read_back() {
+    fn saved_link_keeps_its_fields_and_ignores_repository_case() {
         let root = tempfile::tempdir().expect("create a directory");
         let link = link_of(7, "worker");
 
@@ -271,14 +263,20 @@ mod tests {
 
         let written = fs::read_to_string(root.path().join("02bff83354bf169d").join(LINK))
             .expect("read the link");
+
         assert_eq!(
-            written,
-            "{\n \"repo\": \"org/pay\",\n \"number\": 7,\n \"url\": \"https://github.com/org/pay/pull/7\",\n \"worker\": \"worker\",\n \"linkedAt\": \"2026-10-20T00:00:00.000Z\"\n}"
+            serde_json::from_str::<Value>(&written).expect("parse link"),
+            json!({
+                "repo": "org/pay", "number": 7, "url": "https://github.com/org/pay/pull/7",
+                "worker": "worker", "linkedAt": "2026-10-20T00:00:00.000Z"
+            })
         );
+
         let mixed_case = PrRef {
             repo: "ORG/Pay".to_owned(),
             number: 7,
         };
+
         assert_eq!(
             load_link(root.path(), &mixed_case).expect("load"),
             Some(link)
@@ -312,6 +310,7 @@ mod tests {
 
         let mut numbers = links.iter().map(|link| link.pr.number).collect::<Vec<_>>();
         numbers.sort_unstable();
+
         assert_eq!(numbers, [7, 9, 12]);
     }
 
@@ -365,6 +364,60 @@ mod tests {
             "{missing:?}"
         );
         assert_eq!(config.account_for("org/pay"), Some("owner"));
+    }
+
+    #[test]
+    fn reload_picks_up_bot_list_changes_and_restores_inline_bots_on_removal() {
+        let root = tempfile::tempdir().expect("create a directory");
+        let path = root.path().join("pr-watch.json");
+        let bots = root.path().join("review-bots.json");
+        fs::write(&path, r#"{"repositories":{},"reviewBots":["claude"]}"#).expect("write config");
+        let logins = || {
+            load_config(&path)
+                .expect("load config")
+                .review_bots
+                .into_iter()
+                .map(|bot| bot.login)
+                .collect::<Vec<_>>()
+        };
+
+        fs::write(&bots, include_str!("../../review-bots.example.json")).expect("write bots");
+
+        assert_eq!(
+            logins(),
+            ["coderabbitai[bot]", "claude[bot]", "example-reviewer[bot]"]
+        );
+
+        fs::write(&bots, "[]").expect("disable bots");
+
+        assert_eq!(logins(), Vec::<String>::new());
+
+        fs::remove_file(bots).expect("remove bot list");
+
+        assert_eq!(logins(), ["claude[bot]"]);
+    }
+
+    #[rstest]
+    #[case::typo(r#"["claud"]"#, "unknown preset")]
+    #[case::duplicate_id(r#"["coderabbit","coderabbit"]"#, "repeats an id")]
+    #[case::duplicate_login(
+        r#"["claude",{"id":"other","name":"Other","login":"Claude[bot]"}]"#,
+        "repeats a login"
+    )]
+    fn invalid_bot_list_identifies_the_file_instead_of_using_the_default(
+        #[case] list: &str,
+        #[case] reason: &str,
+    ) {
+        let root = tempfile::tempdir().expect("create a directory");
+        let path = root.path().join("pr-watch.json");
+        fs::write(&path, r#"{"repositories":{}}"#).expect("write config");
+        let bots = root.path().join("review-bots.json");
+        fs::write(&bots, list).expect("write bots");
+
+        let error = load_config(&path).expect_err("invalid bot list");
+
+        assert!(error.to_string().contains("review-bots.json"));
+        assert!(error.to_string().contains(reason));
     }
 
     fn link_of(number: u64, worker: &str) -> PrLink {

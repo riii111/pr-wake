@@ -25,9 +25,9 @@ struct Run {
 #[test]
 fn help_shows_both_features_and_succeeds() {
     let output = run(&["--help"]);
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 help");
 
     assert_eq!(output.status.code(), Some(0));
-    let stdout = String::from_utf8(output.stdout).expect("UTF-8 help");
     assert!(stdout.contains("Usage: pr-wake <COMMAND>"), "{stdout}");
     assert!(stdout.contains("review"), "{stdout}");
     assert!(stdout.contains("watch"), "{stdout}");
@@ -37,10 +37,10 @@ fn help_shows_both_features_and_succeeds() {
 #[test]
 fn wrong_command_line_is_a_usage_error_on_stderr() {
     let output = run(&[]);
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8 error");
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(output.stdout, *b"");
-    let stderr = String::from_utf8(output.stderr).expect("UTF-8 error");
     assert!(stderr.contains("Usage: pr-wake"), "{stderr}");
 }
 
@@ -52,7 +52,7 @@ fn calling_chat_is_recorded_as_the_sender_and_a_chat_none_can_send_to_is_warned(
     let registered = home.watch(&["sender"], &[("CODEX_THREAD_ID", "sender-chat")]);
     let linked = home.watch(&["link", PR_9], &[]);
     let not_pr = home.watch(&["link", "9"], &[]);
-    let shown = home.watch(&["status", "--json"], &[]);
+    let shown = home.watch(&["status", "--json"], &[]).json();
 
     assert!(unsent.stdout.ends_with("}\n"), "{:?}", unsent.stdout);
     assert_eq!(unsent.stdout.lines().count(), 1);
@@ -78,7 +78,7 @@ fn calling_chat_is_recorded_as_the_sender_and_a_chat_none_can_send_to_is_warned(
         "{}",
         not_pr.stderr
     );
-    let shown = shown.json();
+
     assert_eq!(shown["sender"], "sender-chat");
     assert_eq!(shown["prs"][0]["worker"], "caller");
     assert_eq!(shown["prs"].as_array().map(Vec::len), Some(1));
@@ -89,10 +89,12 @@ fn merge_subscription_is_separate_from_the_workers_link_and_owned_by_the_calling
     let home = Home::new();
     home.watch(&["link", PR_9], &[("CODEX_THREAD_ID", "worker")]);
     let parent = [("CODEX_THREAD_ID", "parent")];
+
     let registered = home.watch(&["merge-watch", PR_9, "--generation", "gen-1"], &parent);
+    let status = home.watch(&["merge-status"], &parent).json();
+
     assert_eq!(registered.code, Some(0), "{}", registered.stderr);
     assert_eq!(registered.json()["threadId"], "parent");
-    let status = home.watch(&["merge-status"], &parent).json();
     assert_eq!(status["subscriptions"][0]["state"], "waiting");
     assert_eq!(
         home.watch(&["status", "--json"], &[]).json()["prs"][0]["worker"],
@@ -100,13 +102,16 @@ fn merge_subscription_is_separate_from_the_workers_link_and_owned_by_the_calling
     );
 
     home.watch(&["merge-unwatch", PR_9, "--generation", "gen-1"], &[]);
+
     assert_eq!(
         home.watch(&["merge-status"], &parent).json()["subscriptions"]
             .as_array()
             .map(Vec::len),
         Some(1)
     );
+
     home.watch(&["merge-unwatch", PR_9, "--generation", "gen-1"], &parent);
+
     assert_eq!(
         home.watch(&["merge-status"], &parent).json()["subscriptions"]
             .as_array()
@@ -125,8 +130,8 @@ fn unconfigured_repository_is_linked_with_both_applicable_warnings() {
     let linked = home.watch(&["link", PR_9], &[]).json();
     let status = home.watch(&["status"], &[]);
     let json_status = home.watch(&["status", "--json"], &[]).json();
-
     let warning = without_sender["warning"].as_str().expect("warning");
+
     assert!(warning.contains("no chat is registered to send from"));
     assert!(warning.contains("repository is not configured for watch"));
     assert_eq!(
@@ -149,16 +154,14 @@ fn unconfigured_repository_is_linked_with_both_applicable_warnings() {
         json!("repository is not configured"),
     )]));
     let status = home.watch(&["status"], &[]).stdout;
+
     assert_eq!(status.matches("repository is not configured").count(), 1);
 
     home.write_config(&json!({ "repositories": { "ORG/PAY": { "account": "owner" } } }));
-    assert_eq!(
-        home.watch(&["link", PR_9], &[]).json(),
-        json!({
-            "threadId": "caller", "watched": PR_9
-        })
-    );
+    let linked = home.watch(&["link", PR_9], &[]).json();
     let status = home.watch(&["status"], &[]).stdout;
+
+    assert_eq!(linked, json!({ "threadId": "caller", "watched": PR_9 }));
     assert!(status.contains("last check: repository is not configured"));
     assert!(!status.contains("not configured for watch"));
 }
@@ -182,6 +185,7 @@ fn link_survives_unreadable_configuration_and_reports_uncertainty() {
     home.write_config(&json!({ "invalid": true }));
 
     let linked = home.watch(&["link", PR_9], &[]).json();
+
     assert!(
         linked["warning"]
             .as_str()
@@ -200,25 +204,17 @@ fn link_survives_unreadable_configuration_and_reports_uncertainty() {
 }
 
 #[test]
-fn t3_code_thread_is_linked_as_a_t3_code_worker_which_needs_no_sender() {
+fn t3_does_not_fall_back_to_the_nested_codex_thread() {
     let home = Home::new();
-    let t3 = [("T3CODE_THREAD_ID", "mcp:w1")];
 
-    let linked = home.watch(&["link", PR_9], &t3);
-    let sender = home.watch(&["sender"], &t3);
-    let shown = home.watch(&["status", "--json"], &t3);
+    let result = home.watch(&["link", PR_9], &[("T3CODE_THREAD_ID", "mcp:w1")]);
 
+    assert_eq!(result.code, Some(1));
+    assert!(result.stderr.contains("T3 threads are unsupported"));
     assert_eq!(
-        linked.json(),
-        json!({ "threadId": "t3:mcp:w1", "watched": PR_9 })
+        home.watch(&["status", "--json"], &[]).json()["prs"],
+        json!([])
     );
-    assert_eq!(sender.code, Some(1));
-    assert!(
-        sender.stderr.contains("without a sender"),
-        "{}",
-        sender.stderr
-    );
-    assert_eq!(shown.json()["prs"][0]["worker"], "t3:mcp:w1");
 }
 
 #[test]

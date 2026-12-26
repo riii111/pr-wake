@@ -418,19 +418,8 @@ mod tests {
                 summary: summary(Some(completed())),
                 ..detail(vec![bot_comment(1, "**🟠 Major**")])
             };
-            let state = read_state(&["bot:coderabbit"]);
 
-            let first = next_events(&detail, &state, linked_at(), "owner", &config());
-            let again = next_events(
-                &detail,
-                &WatchState {
-                    seen: first.seen.clone(),
-                    ..state
-                },
-                linked_at(),
-                "owner",
-                &config(),
-            );
+            let (first, again) = read_twice(&detail);
 
             assert_eq!(
                 first.events.first(),
@@ -635,19 +624,8 @@ mod tests {
                 failed_required: vec![build()],
                 ..detail(Vec::new())
             };
-            let state = read_state(&["bot:coderabbit"]);
 
-            let first = next_events(&detail, &state, linked_at(), "owner", &config());
-            let again = next_events(
-                &detail,
-                &WatchState {
-                    seen: first.seen.clone(),
-                    ..state
-                },
-                linked_at(),
-                "owner",
-                &config(),
-            );
+            let (first, again) = read_twice(&detail);
 
             assert_eq!(
                 first.events,
@@ -679,7 +657,18 @@ mod tests {
             "owner",
             &config(),
         );
+
         assert_eq!(finding_ids(&result.events), ["inline:7"]);
+    }
+
+    fn read_twice(detail: &PrDetail) -> (Found, Found) {
+        let mut state = read_state(&["bot:coderabbit"]);
+        let config = config();
+        let first = next_events(detail, &state, linked_at(), "owner", &config);
+        state.seen.clone_from(&first.seen);
+        state.conflict_head.clone_from(&first.conflict_head);
+        let again = next_events(detail, &state, linked_at(), "owner", &config);
+        (first, again)
     }
 
     fn linked_at() -> Timestamp {

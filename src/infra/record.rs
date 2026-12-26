@@ -12,22 +12,12 @@ use std::{
 };
 
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::ser::PrettyFormatter;
 use serde_path_to_error::Track;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BaseDirectories {
     config_home: PathBuf,
     state_home: PathBuf,
-}
-
-// Each feature keeps the layout its records already have, so old and new files compare line by line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum JsonLayout {
-    // `JSON.stringify(value, null, 1)`, as the watch records are written.
-    OneSpace,
-    // Go's `json.MarshalIndent(value, "", "  ")` and a newline, as the review state is written.
-    TwoSpacesAndNewline,
 }
 
 // The kernel releases the lock when the file closes, so a crashed holder never leaves it behind.
@@ -134,24 +124,16 @@ pub(crate) fn list_directory(path: &Path) -> Result<Option<Vec<OsString>>, Recor
     Ok(Some(names))
 }
 
-pub(crate) fn save_json(
-    path: &Path,
-    value: &impl Serialize,
-    layout: JsonLayout,
-) -> Result<(), RecordError> {
-    encode(value, layout)
+pub(crate) fn save_json(path: &Path, value: &impl Serialize) -> Result<(), RecordError> {
+    encode(value)
         .map_err(io::Error::from)
         .and_then(|content| write_atomically(path, &content))
         .map_err(|error| RecordError::new(path, RecordErrorKind::Write(error)))
 }
 
 // `false` when the file already exists, which is left as it was.
-pub(crate) fn save_new_json(
-    path: &Path,
-    value: &impl Serialize,
-    layout: JsonLayout,
-) -> Result<bool, RecordError> {
-    encode(value, layout)
+pub(crate) fn save_new_json(path: &Path, value: &impl Serialize) -> Result<bool, RecordError> {
+    encode(value)
         .map_err(io::Error::from)
         .and_then(|content| write_new(path, &content))
         .map_err(|error| RecordError::new(path, RecordErrorKind::Write(error)))
@@ -200,18 +182,9 @@ fn decode<T: DeserializeOwned>(
     Ok(value)
 }
 
-fn encode(value: &impl Serialize, layout: JsonLayout) -> serde_json::Result<Vec<u8>> {
-    let indent: &[u8] = match layout {
-        JsonLayout::OneSpace => b" ",
-        JsonLayout::TwoSpacesAndNewline => b"  ",
-    };
-    let mut content = Vec::new();
-    let mut serializer =
-        serde_json::Serializer::with_formatter(&mut content, PrettyFormatter::with_indent(indent));
-    value.serialize(&mut serializer)?;
-    if layout == JsonLayout::TwoSpacesAndNewline {
-        content.push(b'\n');
-    }
+fn encode(value: &impl Serialize) -> serde_json::Result<Vec<u8>> {
+    let mut content = serde_json::to_vec_pretty(value)?;
+    content.push(b'\n');
     Ok(content)
 }
 
@@ -394,58 +367,36 @@ mod tests {
         head: String,
     }
 
-    struct DirectoryCase {
-        name: &'static str,
-        home: Option<&'static str>,
-        config_home: Option<&'static str>,
-        state_home: Option<&'static str>,
-        expected: Option<(&'static str, &'static str)>,
-    }
+    #[rstest::rstest]
+    #[case::absolute_xdg(Some("/Users/me"), Some("/conf"), Some("/st"), Some(("/conf", "/st")))]
+    #[case::relative_and_empty_xdg(
+        Some("/Users/me"),
+        Some("relative"),
+        Some(""),
+        Some(("/Users/me/.config", "/Users/me/.local/state"))
+    )]
+    #[case::absolute_xdg_without_home(None, Some("/conf"), Some("/st"), Some(("/conf", "/st")))]
+    #[case::config_without_home(None, None, Some("/st"), None)]
+    fn base_directories_take_absolute_xdg_values_and_otherwise_home(
+        #[case] home: Option<&str>,
+        #[case] config: Option<&str>,
+        #[case] state: Option<&str>,
+        #[case] expected: Option<(&str, &str)>,
+    ) {
+        let resolved = BaseDirectories::resolve(
+            home.map(Path::new),
+            config.map(OsString::from),
+            state.map(OsString::from),
+        );
 
-    #[test]
-    fn base_directories_take_absolute_xdg_values_and_otherwise_home() {
-        for case in [
-            DirectoryCase {
-                name: "absolute_xdg",
-                home: Some("/Users/me"),
-                config_home: Some("/conf"),
-                state_home: Some("/st"),
-                expected: Some(("/conf", "/st")),
-            },
-            DirectoryCase {
-                name: "relative_and_empty_xdg",
-                home: Some("/Users/me"),
-                config_home: Some("relative"),
-                state_home: Some(""),
-                expected: Some(("/Users/me/.config", "/Users/me/.local/state")),
-            },
-            DirectoryCase {
-                name: "absolute_xdg_without_home",
-                home: None,
-                config_home: Some("/conf"),
-                state_home: Some("/st"),
-                expected: Some(("/conf", "/st")),
-            },
-            DirectoryCase {
-                name: "config_without_home",
-                home: None,
-                config_home: None,
-                state_home: Some("/st"),
-                expected: None,
-            },
-        ] {
-            let resolved = BaseDirectories::resolve(
-                case.home.map(Path::new),
-                case.config_home.map(OsString::from),
-                case.state_home.map(OsString::from),
-            );
+        let actual = resolved
+            .as_ref()
+            .map(|dirs| (dirs.config_home(), dirs.state_home()));
 
-            let expected = case.expected.map(|(config, state)| BaseDirectories {
-                config_home: PathBuf::from(config),
-                state_home: PathBuf::from(state),
-            });
-            assert_eq!(resolved, expected, "case: {}", case.name);
-        }
+        assert_eq!(
+            actual,
+            expected.map(|(config, state)| (Path::new(config), Path::new(state)))
+        );
     }
 
     #[test]
@@ -454,7 +405,7 @@ mod tests {
         let directory = root.path().join("watch").join("62ba7cefd0fd7837");
         let path = directory.join("state.json");
 
-        save_json(&path, &record("watching"), JsonLayout::OneSpace).expect("save the record");
+        save_json(&path, &record("watching")).expect("save the record");
 
         assert_eq!(mode(&directory), OWNER_ONLY_DIRECTORY);
         assert_eq!(mode(&path), OWNER_ONLY_FILE);

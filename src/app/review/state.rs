@@ -593,8 +593,10 @@ mod tests {
             .updated_at = at("2026-10-12T02:59:59Z");
 
         let tracked = state.tracked_prs(at(NOW));
+        let at_limit = state.tracked_prs(at("2026-12-12T03:00:00Z"));
 
         assert_eq!(tracked, HashSet::from(["acme/app#2".to_owned()]));
+        assert_eq!(at_limit, tracked);
     }
 
     #[test]
@@ -697,6 +699,7 @@ mod tests {
             let state = serde_json::from_str::<ReviewState>(SAVED_STATE).expect("read the state");
 
             let request = &state.requests["acme/app#1@10"];
+
             assert_eq!(state.login.as_deref(), Some("me"));
             assert_eq!(state.last_poll, None);
             assert_eq!(state.last_batch, None);

@@ -55,6 +55,7 @@ mod tests {
             .iter()
             .map(|thread| thread.id.as_str())
             .collect::<Vec<_>>();
+
         assert_eq!(ids, ["1", "5"]);
     }
 }

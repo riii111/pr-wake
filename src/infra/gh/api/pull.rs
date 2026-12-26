@@ -352,6 +352,7 @@ mod tests {
         let comment = review("alice", "User", "COMMENTED");
         let dismissed = review("alice", "User", "DISMISSED");
         let unknown = review("unknown", "Organization", "APPROVED");
+
         assert_eq!(
             human_approval(std::slice::from_ref(&bot)),
             HumanApproval::Absent

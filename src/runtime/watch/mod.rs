@@ -27,13 +27,13 @@ use crate::{
     app::{
         time,
         watch::{
-            self, WorkerView,
+            self,
             classify::{self, Verdict},
             config::WatchConfig,
             events, message,
             pr::{self, GitHub, ItemKind, PrDetail, PrLink, PrRef, ReadError},
-            state::{BotStatus, Delivered, FailedCheck, Finding, WatchState, WatchStatus},
-            worker::{self as workers, Sent, T3_SENDER, T3_WORKER, Workers},
+            state::{BotStatus, FailedCheck, Finding, WatchState, WatchStatus},
+            worker as workers,
         },
     },
     infra::{
@@ -43,7 +43,6 @@ use crate::{
         harnexus::{Bridge, CallApp, CallTimeouts, CodexWorkers, call_socket_path},
         record::{BaseDirectories, RecordError, RecordErrorKind},
         stop::StopRequest,
-        t3::{T3Ran, T3Workers, find_on_path, t3_binary},
         watch_record::{self, WatchPaths},
     },
     runtime::{
@@ -75,11 +74,6 @@ pub(crate) enum Failure {
 }
 
 type BridgeCall<'call> = dyn Fn(&str, &str, &Map<String, Value>) -> Map<String, Value> + 'call;
-
-pub(crate) struct AppWorkers<Codex, T3> {
-    pub(crate) codex: Codex,
-    pub(crate) t3: T3,
-}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -178,7 +172,6 @@ const NOT_LINKABLE: &str =
 
 const CLOUD_REFUSAL: &str = "watch needs the Codex App and is unavailable in Cloud; follow a PR from a Cloud session with that Cloud's own PR notifications";
 
-const T3_THREAD_ENV: &str = "T3CODE_THREAD_ID";
 const CODEX_THREAD_ENV: &str = "CODEX_THREAD_ID";
 const EXECUTION_ENV: &str = "HARNEXUS_EXECUTION_ENV";
 
@@ -196,11 +189,6 @@ pub(crate) fn run(mode: Mode, env: Env<'_>) -> Result<Option<String>, Failure> {
     match mode {
         Mode::MergeWatch { pr, generation } => {
             let caller = caller_id(env)?;
-            if workers::is_t3_worker(&caller) {
-                return Err(Failure::Refused(
-                    "merge notifications need a Codex App thread".to_owned(),
-                ));
-            }
             let named = pr::github_pr(&pr)
                 .ok_or_else(|| Failure::Refused("a GitHub PR URL is required".to_owned()))?;
             let config = watch_record::load_config(&paths.config).map_err(Failure::Config)?;
@@ -349,15 +337,10 @@ fn daemon(env: Env<'_>, paths: &WatchPaths) -> Result<(), Failure> {
         }
         bridge.call(caller, tool, arguments)
     };
-    let mut workers = AppWorkers {
-        codex: CodexWorkers::new(
-            watched_call(&call, &unsupported, &log),
-            Box::new(|| watch_record::load_sender(&paths.state).map_err(|error| error.to_string())),
-        ),
-        t3: T3Workers::new(Box::new(|arguments, input, timeout| {
-            run_t3(env, arguments, input, timeout, &stop)
-        })),
-    };
+    let mut workers = CodexWorkers::new(
+        watched_call(&call, &unsupported, &log),
+        Box::new(|| watch_record::load_sender(&paths.state).map_err(|error| error.to_string())),
+    );
     let mut github = gh_api(&stop);
     let replaced = program
         .as_ref()
@@ -456,44 +439,35 @@ fn refuse_in_cloud(env: Env<'_>) -> Result<(), Failure> {
 }
 
 pub(crate) fn caller_id(env: Env<'_>) -> Result<String, Failure> {
-    // T3 Code runs Codex with a CODEX_THREAD_ID of Codex's own, so the T3 thread variable decides first.
-    let (variable, value) = present(env(T3_THREAD_ENV)).map_or_else(
-        || (CODEX_THREAD_ENV, present(env(CODEX_THREAD_ENV))),
-        |t3| (T3_THREAD_ENV, Some(t3)),
-    );
-    let Some(value) = value else {
+    // A nested Codex process may provide its own thread ID even when the parent chat belongs to T3.
+    if present(env("T3CODE_THREAD_ID")).is_some() {
+        return Err(Failure::Refused("T3 threads are unsupported".to_owned()));
+    }
+    let Some(value) = present(env(CODEX_THREAD_ENV)) else {
         return Err(Failure::Refused(format!(
             "{CODEX_THREAD_ENV} is not set; run pr-wake from a thread"
         )));
     };
 
-    // A chat ID is pasted into socket requests and t3 arguments, so it may carry no whitespace or control characters.
+    // A chat ID is pasted into socket requests, so it may carry no whitespace or control characters.
     let confirmed = value.to_str().filter(|value| {
         !value.starts_with("client-new-thread:")
+            && !value.starts_with("t3:")
             && !value
                 .chars()
                 .any(|c| c.is_whitespace() || c.is_control() || c == '\u{feff}')
     });
     let Some(value) = confirmed else {
         return Err(Failure::Refused(format!(
-            "{variable} must be a confirmed chat ID without whitespace"
+            "{CODEX_THREAD_ENV} must be a confirmed chat ID without whitespace"
         )));
     };
 
-    Ok(if variable == T3_THREAD_ENV {
-        format!("{T3_WORKER}{value}")
-    } else {
-        value.to_owned()
-    })
+    Ok(value.to_owned())
 }
 
 fn register_sender(env: Env<'_>, root: &Path, now: Timestamp) -> Result<SenderOutput, Failure> {
     let thread = caller_id(env)?;
-    if workers::is_t3_worker(&thread) {
-        return Err(Failure::Refused(
-            "pr-wake watch sender is for a Codex App chat; a T3 Code worker is sent to through the t3 CLI, without a sender".to_owned(),
-        ));
-    }
     watch_record::record_sender(root, &thread, &time::format_timestamp(now))
         .map_err(Failure::State)?;
     Ok(SenderOutput { sender: thread })
@@ -541,12 +515,8 @@ fn link(
     )
     .map_err(Failure::State)?;
 
-    let sender = if workers::is_t3_worker(&worker) {
-        Ok(T3_SENDER.to_owned())
-    } else {
-        let registered = watch_record::load_sender(root).map_err(|error| error.to_string());
-        workers::sender_for(registered, &worker)
-    };
+    let registered = watch_record::load_sender(root).map_err(|error| error.to_string());
+    let sender = workers::sender_for(registered, &worker);
     Ok(LinkOutput {
         thread_id: worker,
         watched: named.url,
@@ -834,43 +804,6 @@ fn gh_api(stop: &StopRequest) -> GhApi<'_> {
     )
 }
 
-fn run_t3(
-    env: Env<'_>,
-    arguments: &[&str],
-    input: &str,
-    timeout: Duration,
-    stop: &StopRequest,
-) -> T3Ran {
-    let binary = t3_binary(
-        env("HARNEXUS_T3_BIN").as_deref(),
-        env("T3CODE_HOME").as_deref(),
-        &home_of(env).unwrap_or_default(),
-        |name| find_on_path(name, env("PATH").as_deref()),
-    );
-    let Some(binary) = binary else {
-        return T3Ran::NotRan {
-            started: false,
-            message: "HARNEXUS_T3_BIN must be an absolute path".to_owned(),
-        };
-    };
-
-    match ExternalCommand::new(binary, timeout)
-        .arguments(arguments.iter().copied())
-        .input(input)
-        .run(stop)
-    {
-        Ok(output) => T3Ran::Ran {
-            code: output.code,
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        },
-        Err(error) => T3Ran::NotRan {
-            started: error.started(),
-            message: error.to_string(),
-        },
-    }
-}
-
 fn socket_of(env: Env<'_>) -> Result<PathBuf, String> {
     call_socket_path(
         env("HARNEXUS_CALL_SOCKET").as_deref(),
@@ -904,36 +837,6 @@ fn json(output: &impl Serialize) -> Result<Option<String>, Failure> {
     serde_json::to_string(output)
         .map(Some)
         .map_err(|error| Failure::Refused(format!("cannot write the result: {error}")))
-}
-
-impl<Codex: Workers, T3: Workers> AppWorkers<Codex, T3> {
-    fn of(&mut self, worker: &str) -> &mut dyn Workers {
-        if workers::is_t3_worker(worker) {
-            &mut self.t3
-        } else {
-            &mut self.codex
-        }
-    }
-}
-
-impl<Codex: Workers, T3: Workers> Workers for AppWorkers<Codex, T3> {
-    fn sender_of(&mut self, worker: &str) -> Result<String, String> {
-        self.of(worker).sender_of(worker)
-    }
-
-    fn look(
-        &mut self,
-        sender: &str,
-        worker: &str,
-        awaited: Option<&Delivered>,
-        now: Timestamp,
-    ) -> Option<WorkerView> {
-        self.of(worker).look(sender, worker, awaited, now)
-    }
-
-    fn send(&mut self, sender: &str, worker: &str, prompt: &str) -> Sent {
-        self.of(worker).send(sender, worker, prompt)
-    }
 }
 
 impl Failure {
@@ -983,6 +886,7 @@ mod tests {
         pr::PrComment,
         reviewers::ReviewBot,
         state::{PrSummary, WatchEvent},
+        worker::Workers as _,
     };
 
     const PR: &str = "https://github.com/org/pay/pull/7";
@@ -1040,6 +944,7 @@ mod tests {
             let ran = dry_run(&records.paths, &mut github(&asked), &[]);
 
             let report = serde_json::to_value(ran.expect("dry run")).expect("write the report");
+
             assert_eq!(*asked.borrow(), ["open owner org/pay", "owner org/pay#7"]);
             assert_eq!(
                 watch_record::load_watch_state(&records.paths.state, &pay(7)).expect("load"),
@@ -1183,6 +1088,7 @@ mod tests {
                 .map(|pr| pr["status"].as_str().unwrap_or_default().to_owned())
                 .collect::<Vec<_>>();
             statuses.sort();
+
             assert_eq!(statuses, ["unreadable", "watching"]);
             assert_eq!(shown["sender"], Value::Null);
             assert!(shown["senderError"].is_string(), "{shown}");
@@ -1417,18 +1323,13 @@ mod tests {
         };
         let asked = RefCell::new(Vec::new());
         let mut github = github(&asked);
-        let mut workers = AppWorkers {
-            codex: CodexWorkers::new(
-                watched_call(&bridge, &unsupported, &log),
-                Box::new(|| Ok(Some("sender-chat".to_owned()))),
-            ),
-            t3: T3Workers::new(Box::new(|_, _, _| T3Ran::NotRan {
-                started: false,
-                message: "no t3".to_owned(),
-            })),
-        };
+        let mut workers = CodexWorkers::new(
+            watched_call(&bridge, &unsupported, &log),
+            Box::new(|| Ok(Some("sender-chat".to_owned()))),
+        );
         let now = || noon();
         let stop = StopRequest::default();
+        let mut pauses = 0;
 
         let ended = cycle::watch_forever(
             Watch {
@@ -1442,7 +1343,10 @@ mod tests {
                     merge_send: &|_| None,
                 },
                 stop: &stop,
-                pause: &mut |_| {},
+                pause: &mut |_| {
+                    pauses += 1;
+                    assert_eq!(pauses, 1, "watch continued after an unsupported bridge");
+                },
                 replaced: None,
                 ended: &|| ended_by(&unsupported),
             },
@@ -1489,6 +1393,7 @@ mod tests {
         call = watched_call(&bridge, &unsupported, &log);
         call("sender", "read_thread", Map::new());
         let calls = calls.borrow();
+
         assert_eq!(calls[0].0, "send_to_ordinary_thread");
         assert_eq!(
             calls[0].1,
@@ -1503,49 +1408,22 @@ mod tests {
     }
 
     #[test]
-    fn caller_is_the_t3_thread_first_and_must_be_a_confirmed_chat_id() {
-        for (name, t3, codex, expected) in [
-            ("codex", None, Some("019a"), Ok("019a")),
-            (
-                "t3_over_codex",
-                Some("mcp:w1"),
-                Some("019a"),
-                Ok("t3:mcp:w1"),
-            ),
-            ("empty_t3", Some(""), Some("019a"), Ok("019a")),
+    fn caller_must_be_a_confirmed_codex_chat() {
+        let invalid = "CODEX_THREAD_ID must be a confirmed chat ID without whitespace";
+        for (name, codex, expected) in [
+            ("codex", Some("019a"), Ok("019a")),
             (
                 "none",
                 None,
-                None,
                 Err("CODEX_THREAD_ID is not set; run pr-wake from a thread"),
             ),
-            (
-                "space",
-                None,
-                Some("a b"),
-                Err("CODEX_THREAD_ID must be a confirmed chat ID without whitespace"),
-            ),
-            (
-                "control",
-                Some("a\u{7}"),
-                None,
-                Err("T3CODE_THREAD_ID must be a confirmed chat ID without whitespace"),
-            ),
-            (
-                "byte_order_mark",
-                None,
-                Some("a\u{feff}"),
-                Err("CODEX_THREAD_ID must be a confirmed chat ID without whitespace"),
-            ),
-            (
-                "unconfirmed",
-                None,
-                Some("client-new-thread:1"),
-                Err("CODEX_THREAD_ID must be a confirmed chat ID without whitespace"),
-            ),
+            ("space", Some("a b"), Err(invalid)),
+            ("control", Some("a\u{7}"), Err(invalid)),
+            ("byte_order_mark", Some("a\u{feff}"), Err(invalid)),
+            ("unconfirmed", Some("client-new-thread:1"), Err(invalid)),
+            ("legacy_link", Some("t3:thread"), Err(invalid)),
         ] {
             let env = |variable: &str| match variable {
-                T3_THREAD_ENV => t3.map(OsString::from),
                 CODEX_THREAD_ENV => codex.map(OsString::from),
                 _ => None,
             };

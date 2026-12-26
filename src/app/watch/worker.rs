@@ -25,27 +25,19 @@ pub(crate) struct Sent {
     pub(crate) reported: String,
 }
 
-// A worker in T3 Code is linked with this before its thread, so a link tells which app reaches it.
-pub(crate) const T3_WORKER: &str = "t3:";
-
 pub(crate) const CLOUD_WORKER: &str = "cloud:";
-
-// The t3 CLI sends as the person using T3 Code, so every message to a T3 Code worker is recorded as from it.
-pub(crate) const T3_SENDER: &str = "t3";
 
 const NO_SENDER: &str =
     "no chat is registered to send from: run pr-wake watch sender in a chat kept for it";
-
-#[must_use]
-pub(crate) fn is_t3_worker(worker: &str) -> bool {
-    worker.starts_with(T3_WORKER)
-}
 
 // One registered chat sends every Codex message, so the watch depends on no other command's records.
 pub(crate) fn sender_for(
     registered: Result<Option<String>, String>,
     worker: &str,
 ) -> Result<String, String> {
+    if worker.starts_with("t3:") {
+        return Err("T3 threads are unsupported".to_owned());
+    }
     match registered {
         Err(error) => Err(format!("cannot read the registered sender: {error}")),
         Ok(None) => Err(NO_SENDER.to_owned()),

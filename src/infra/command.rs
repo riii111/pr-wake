@@ -565,6 +565,7 @@ mod tests {
         let CommandErrorKind::Signaled(status) = error.kind else {
             panic!("expected a signal, got {error:?}");
         };
+
         assert_eq!(status.signal(), Some(libc::SIGKILL));
         assert!(error.started());
     }
@@ -596,6 +597,7 @@ mod tests {
         let Ending::Finished(status) = ending else {
             panic!("a command that had ended was stopped");
         };
+
         assert_eq!(status.code(), Some(3));
         assert_eq!(streams.collect().expect("collect the output").0, b"out");
     }
@@ -622,6 +624,7 @@ mod tests {
         let CommandErrorKind::Terminated { cause, status } = error.kind else {
             panic!("expected a termination, got {error:?}");
         };
+
         assert_eq!(cause, Termination::StopRequest);
         assert_eq!(status.signal(), Some(libc::SIGTERM));
         assert!(
@@ -656,6 +659,7 @@ mod tests {
         let CommandErrorKind::Terminated { cause, status } = error.kind else {
             panic!("expected a termination, got {error:?}");
         };
+
         assert_eq!(cause, Termination::StopRequest);
         assert_eq!(status.signal(), Some(libc::SIGKILL));
         assert!(
@@ -680,6 +684,7 @@ mod tests {
         let CommandErrorKind::Terminated { cause, .. } = error.kind else {
             panic!("expected a termination, got {error:?}");
         };
+
         assert_eq!(cause, Termination::Timeout(timeout));
         assert!(
             waited < timeout + Duration::from_secs(1),
@@ -707,6 +712,7 @@ mod tests {
         // SAFETY: the process was started by this test and only receives SIGKILL.
         unsafe { libc::kill(escaped, libc::SIGKILL) };
         let error = result.expect_err("stopped");
+
         assert!(
             matches!(
                 error.kind,
