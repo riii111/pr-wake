@@ -325,6 +325,9 @@ fn data_of(ran: Result<CommandOutput, CommandError>) -> Result<Object, ReadError
         .and_then(Value::as_array)
         .filter(|errors| !errors.is_empty())
     {
+        if let Some(summaries) = partial_summaries(&body, errors) {
+            return Ok(summaries);
+        }
         return Err(rejected(format!("GitHub answered: {}", errors_of(errors))));
     }
 
@@ -340,6 +343,17 @@ fn data_of(ran: Result<CommandOutput, CommandError>) -> Result<Object, ReadError
         Some(Value::Object(data)) => Ok(data.clone()),
         _ => Err(rejected("GitHub answered without data".to_owned())),
     }
+}
+
+fn partial_summaries(body: &Object, errors: &[Value]) -> Option<Object> {
+    let mut data = body.get("data")?.as_object()?.clone();
+    for error in errors {
+        // Only the summary query has pN aliases. A nested failure invalidates that PR's entire summary.
+        let alias = error.get("path")?.as_array()?.first()?.as_str()?;
+        alias.strip_prefix('p')?.parse::<usize>().ok()?;
+        *data.get_mut(alias)? = Value::Null;
+    }
+    data.values().any(|value| !value.is_null()).then_some(data)
 }
 
 fn errors_of(errors: &[Value]) -> String {
@@ -659,6 +673,39 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_pr_does_not_hide_other_summaries_or_supply_partial_state() {
+        let recorder = Recorder::new();
+        let mut api = recorder.api(|_| {
+            let response = json!({
+                "data": {
+                    "p0": null,
+                    "p1": { "pullRequest": pull() },
+                    "p2": { "pullRequest": { "state": "OPEN" } }
+                },
+                "errors": [
+                    { "path": ["p0"], "message": "Repository not found" },
+                    { "path": ["p2", "pullRequest", "commits"], "message": "Forbidden" }
+                ]
+            });
+            output(1, &response.to_string(), "")
+        });
+        let private = PrRef {
+            repo: "another/private".to_owned(),
+            number: 1,
+        };
+        let partial = PrRef {
+            repo: "org/partial".to_owned(),
+            number: 2,
+        };
+
+        let summaries = api
+            .summaries("owner", &[private, pay(), partial], &[])
+            .expect("partial response");
+
+        assert!(matches!(summaries.as_slice(), [None, Some(_), None]));
+    }
+
+    #[test]
     fn check_run_bot_progress_is_read_from_its_latest_run() {
         let status = |state: &str, created_at: &str| BotStatus {
             state: state.to_owned(),
@@ -836,6 +883,16 @@ mod tests {
                 (0, TOKEN, ""),
                 (0, "<html>", ""),
                 (ReadErrorKind::Rejected, "GitHub answered without JSON"),
+            ),
+            (
+                "unscoped_error_with_partial_data",
+                (0, TOKEN, ""),
+                (
+                    1,
+                    r#"{"errors":[{"message":"rate limit"}],"data":{"p0":{"pullRequest":{}}}}"#,
+                    "",
+                ),
+                (ReadErrorKind::Rejected, "GitHub answered: rate limit"),
             ),
             (
                 "graphql_errors",
