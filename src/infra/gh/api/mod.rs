@@ -610,6 +610,7 @@ mod tests {
             .iter()
             .map(|comment| comment.id.as_str())
             .collect::<Vec<_>>();
+
         assert_eq!(
             ids,
             [
@@ -649,6 +650,7 @@ mod tests {
             .expect("read the summaries");
 
         let posts = recorder.posts.borrow();
+
         assert_eq!(posts.len(), 1);
         assert_eq!(
             posts[0].variables,
@@ -779,6 +781,7 @@ mod tests {
             .iter()
             .map(|check| check.name.as_str())
             .collect::<Vec<_>>();
+
         assert_eq!(failed, ["build", "CodeRabbit", "deploy"]);
     }
 

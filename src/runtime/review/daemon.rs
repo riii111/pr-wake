@@ -1359,6 +1359,7 @@ mod tests {
             Ok(b"https://demo:FAKE_MARKER@github.com/acme/app.git".to_vec())
         });
         let now = || tokyo("2026-11-18T10:51:00");
+
         fixture.with_daemon(
             &Setup {
                 now: Some(&now),
@@ -1372,17 +1373,22 @@ mod tests {
 
         let state = fixture.state();
         let request = &state.requests["acme/app#12@30"];
+
         assert_eq!(request.status, Status::Failed);
+
         let error = request.error.as_deref().expect("failure error");
         assert!(error.contains("acme/app"));
         assert!(error.contains(&fixture.home.path().join("src/app").display().to_string()));
         assert!(!error.contains("FAKE_MARKER"));
+
         let saved = std::fs::read_to_string(fixture.paths.state_file()).expect("read state file");
         assert!(!saved.contains("FAKE_MARKER"));
+
         let logs = fixture.logs.lock().expect("read logs");
         assert!(logs.iter().any(|line| line.contains("launch failed")));
         assert!(logs.iter().all(|line| !line.contains("FAKE_MARKER")));
         drop(logs);
+
         let notices = fixture.calls_starting("osascript ");
         assert_ne!(notices, [] as [String; 0]);
         assert!(notices.iter().all(|line| !line.contains("FAKE_MARKER")));
@@ -1410,6 +1416,7 @@ mod tests {
         });
 
         let worktree = fixture.worktree_at(HEAD);
+
         assert_eq!(
             fixture.started(),
             [fixture.review_chat_at(HEAD, "acme/app#12@30")],
@@ -1804,6 +1811,7 @@ mod tests {
         );
 
         let paused = paused.into_inner().expect("read the waits");
+
         assert!(paused.contains(&Duration::from_secs(30)), "{paused:?}");
     }
 
@@ -2024,9 +2032,11 @@ mod tests {
         fixture.with_daemon(&setup, |daemon, _| {
             daemon.batch_once();
             assert_eq!(fixture.state().last_batch, None);
+
             assert!(daemon.poll_once().is_err());
             daemon.batch_once();
             assert_eq!(fixture.state().last_batch, None);
+
             fixture.overrides.lock().expect("clear failure").clear();
             daemon.poll_once().expect("poll after failure");
             daemon.batch_once();
@@ -2106,6 +2116,7 @@ mod tests {
             "acme/app#4@40",
         ]
         .map(|key| fixture.status(key));
+
         assert_eq!(
             statuses,
             [
@@ -2150,6 +2161,7 @@ mod tests {
             .iter()
             .map(|(title, _)| title.as_str())
             .collect::<Vec<_>>();
+
         assert_eq!(titles, ["Review｜T PR#1", "レビュー報告｜11/18 11:00"]);
         let (_, report) = &started[1];
         assert!(
@@ -2353,6 +2365,7 @@ mod tests {
                 Err(SelectedOutcome::NotQueued { newer: Some(_), .. })
             ));
         });
+
         assert_eq!(fixture.opened(), [] as [String; 0]);
     }
 
@@ -2447,6 +2460,7 @@ mod tests {
         let first = review_record::load_selection(&fixture.paths, "first")
             .expect("read the selection")
             .expect("a recorded selection");
+
         assert!(first.complete);
         assert_eq!(first.keys.len(), 5, "a key chosen twice is handled once");
         assert_eq!(
@@ -2812,6 +2826,7 @@ mod tests {
 
         std::fs::set_permissions(&chats, std::fs::Permissions::from_mode(0o700)).expect("restore");
         let failed = fixture.state().requests["acme/app#12@20"].clone();
+
         assert_eq!(failed.status, Status::Failed);
         assert!(
             failed
@@ -2941,6 +2956,7 @@ mod tests {
 
         permissions(0o700);
         let waiting = fixture.selection("one");
+
         assert!(!waiting.accepted && !waiting.complete);
         assert_eq!(fixture.status("acme/app#12@30"), Status::Queued);
         assert!(fixture.opened().is_empty() && fixture.started().is_empty());

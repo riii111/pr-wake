@@ -138,6 +138,7 @@ mod tests {
             home.path().display()
         );
         let codex: Value = record::load_required_json(&codex).expect("read codex hooks");
+
         assert_eq!(
             codex,
             json!({"hooks": {"PreToolUse": [{"matcher": SEND_TO_THREAD, "hooks": [{
@@ -216,6 +217,7 @@ mod tests {
         watch(state.path(), "worker", |state| {
             state.delivered = Some(delivered());
         });
+
         assert_eq!(
             denial(&call("sender"), Some("worker"), state.path()),
             Ok(None),

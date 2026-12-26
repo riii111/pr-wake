@@ -1318,6 +1318,7 @@ mod tests {
                 Some("$task-worker"),
                 pr::HumanApproval::Absent,
             );
+
             assert_eq!(sending.prompt, prompt);
             assert_eq!(
                 sending.marked,

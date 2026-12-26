@@ -326,6 +326,7 @@ mod tests {
                 ..comment()
             };
             let verdicts = classify(&[bot], "owner", &rules(), &[]);
+
             assert_eq!(labels(&verdicts), [("devin[bot]", None)]);
         }
 

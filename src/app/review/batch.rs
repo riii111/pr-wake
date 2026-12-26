@@ -564,6 +564,7 @@ mod tests {
             request: Some(format!("acme/app#{number}@{number}0")),
             ..listed(number, "T")
         };
+
         assert_eq!(
             digest,
             Digest {

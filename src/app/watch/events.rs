@@ -657,6 +657,7 @@ mod tests {
             "owner",
             &config(),
         );
+
         assert_eq!(finding_ids(&result.events), ["inline:7"]);
     }
 

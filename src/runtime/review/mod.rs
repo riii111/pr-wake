@@ -1244,6 +1244,7 @@ mod tests {
         );
 
         let error = checked.expect_err("the events are unreadable");
+
         assert!(error.starts_with("issue events of acme/app#3: "), "{error}");
         assert_eq!(
             lines.last().map(String::as_str),
@@ -1372,6 +1373,7 @@ mod tests {
             let text = linked.expect("own PR");
             assert!(text.starts_with("skipped acme/app#3"), "{text}");
         }
+
         assert_eq!(
             review_record::load_chat(&home.env.paths, "acme/app", 3).expect("read no chat"),
             None
@@ -1520,6 +1522,7 @@ mod tests {
             0,
         )
         .expect_err("review is stopped");
+
         assert!(error.contains("pr-wake review is not running"), "{error}");
         assert!(
             review_record::take_now_requests(&home.env.paths)
@@ -1724,6 +1727,7 @@ mod tests {
         let Delivery::NotSent(reason) = delivery else {
             panic!("{delivery:?}");
         };
+
         assert!(reason.contains("not_sent: no socket"), "{reason}");
     }
 
@@ -1758,6 +1762,7 @@ mod tests {
         });
         let bridge = Bridge::new(Ok(path), CallTimeouts::STANDARD, StopRequest::default());
         let delivery = send_to_chat(&bridge, "sender", "review-chat", "review again");
+
         assert!(matches!(delivery, Delivery::Sent));
         let calls = server.join().expect("bridge ended");
         assert_eq!(calls.len(), 1);

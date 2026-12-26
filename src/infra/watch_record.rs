@@ -226,6 +226,7 @@ mod tests {
             "{written}"
         );
         let loaded = load_watch_state(root.path(), &pay(7)).expect("load the state");
+
         assert_eq!(loaded, saved);
     }
 
@@ -271,14 +272,17 @@ mod tests {
 
         let written = fs::read_to_string(root.path().join("02bff83354bf169d").join(LINK))
             .expect("read the link");
+
         assert_eq!(
             written,
             "{\n \"repo\": \"org/pay\",\n \"number\": 7,\n \"url\": \"https://github.com/org/pay/pull/7\",\n \"worker\": \"worker\",\n \"linkedAt\": \"2026-10-20T00:00:00.000Z\"\n}"
         );
+
         let mixed_case = PrRef {
             repo: "ORG/Pay".to_owned(),
             number: 7,
         };
+
         assert_eq!(
             load_link(root.path(), &mixed_case).expect("load"),
             Some(link)
@@ -312,6 +316,7 @@ mod tests {
 
         let mut numbers = links.iter().map(|link| link.pr.number).collect::<Vec<_>>();
         numbers.sort_unstable();
+
         assert_eq!(numbers, [7, 9, 12]);
     }
 
