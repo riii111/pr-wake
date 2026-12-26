@@ -395,7 +395,7 @@ mod tests {
 
         fs::write(&bots, "[]").expect("disable bots");
 
-        assert!(logins().is_empty());
+        assert_eq!(logins(), Vec::<String>::new());
 
         fs::remove_file(bots).expect("remove bot list");
 
