@@ -20,7 +20,6 @@ scripts/install.sh
 ## watch
 
 ワーカーのPRにレビュー指摘、競合、必須チェックの失敗があったとき、担当チャットへ知らせる。
-Codex AppとT3 Codeに対応する。
 
 ```mermaid
 sequenceDiagram
@@ -41,7 +40,7 @@ sequenceDiagram
 1. [harnexus](https://github.com/riii111/harnexus)のcall socketを有効にして起動する
 2. `~/.config/harnexus/pr-watch.json`に監視するリポジトリとGitHubアカウントを書く
 3. `pr-wake watch install`で常駐を始める
-4. Codex Appへ送る場合は、送信元に使うチャットで`pr-wake watch sender`を実行する
+4. 送信元に使うCodex Appのチャットで`pr-wake watch sender`を実行する
 
 設定例:
 
@@ -57,7 +56,6 @@ sequenceDiagram
 ワーカーのチャットで`pr-wake watch link <PRのURL>`を実行すると、そのPRの監視が始まる。
 `owner/*`は、そのownerのすべてのリポジトリに適用する。同じリポジトリの個別設定があればそちらを優先する。
 ワイルドカード指定で引数なしの`dry-run`を使うと、そのownerで紐づけ済みのPRを確認する。
-T3 Codeのスレッドへは`t3` CLIで送るため、送信元の登録は要らない。
 
 監視状況は`pr-wake watch status`で確認できる。
 
