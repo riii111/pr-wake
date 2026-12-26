@@ -64,7 +64,7 @@ pub(crate) fn install(
     env: Env<'_>,
 ) -> Result<(), String> {
     let plist = plist_of(agent, home, user, &program()?, env)?;
-    stop_service(agent.label)?;
+    stop(agent)?;
 
     let path = plist_path(agent.label, home);
     for directory in [path.parent(), agent.log(home).parent()]
@@ -79,7 +79,13 @@ pub(crate) fn install(
 }
 
 pub(crate) fn uninstall(agent: Agent, home: &Path) -> Result<(), String> {
-    remove(agent.label, home)?;
+    stop(agent)?;
+    let path = plist_path(agent.label, home);
+    if let Err(error) = fs::remove_file(&path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(format!("cannot remove {}: {error}", path.display()));
+    }
     output::write_stdout(&format!("{}\n", agent.kept));
     Ok(())
 }
@@ -101,7 +107,14 @@ pub(crate) fn start(agent: Agent, home: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn stop(agent: Agent) -> Result<(), String> {
-    stop_service(agent.label)
+    let label = agent.label;
+    if !launchctl::is_loaded(label) {
+        output::write_stdout(&format!("{label} is not running\n"));
+        return Ok(());
+    }
+    run(&Launchctl::bootout(label))?;
+    // launchd keeps listing a booted-out agent briefly after `bootout` returns, so stopping waits until it is gone.
+    wait_until_unloaded(label)
 }
 
 pub(crate) fn print_loaded(agent: Agent) {
@@ -183,27 +196,6 @@ pub(crate) fn program() -> Result<String, String> {
         .into_os_string()
         .into_string()
         .map_err(|_| "this program's path is not UTF-8, so it cannot go into the plist".to_owned())
-}
-
-fn remove(label: &str, home: &Path) -> Result<(), String> {
-    stop_service(label)?;
-    let path = plist_path(label, home);
-    match fs::remove_file(&path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            Err(format!("cannot remove {}: {error}", path.display()))
-        }
-        _ => Ok(()),
-    }
-}
-
-fn stop_service(label: &str) -> Result<(), String> {
-    if !launchctl::is_loaded(label) {
-        output::write_stdout(&format!("{label} is not running\n"));
-        return Ok(());
-    }
-    run(&Launchctl::bootout(label))?;
-    // launchd keeps listing a booted-out agent briefly after `bootout` returns, so stopping waits until it is gone.
-    wait_until_unloaded(label)
 }
 
 fn wait_until_unloaded(label: &str) -> Result<(), String> {

@@ -12,9 +12,10 @@ use crate::{
         config::WatchConfig,
         pr::{GitHub, HumanApproval, PrLink, PrRef},
         state::{PrSummary, WatchEvent, WatchState},
-        worker::Workers,
+        worker::sender_for,
     },
     infra::{
+        harnexus::{CallApp, send_to_thread, worker_view},
         record::ProcessLock,
         stop::StopRequest,
         watch_record::{self, WatchPaths},
@@ -24,7 +25,8 @@ use crate::{
 pub(crate) struct CycleDeps<'deps> {
     pub(crate) paths: &'deps WatchPaths,
     pub(crate) github: &'deps mut dyn GitHub,
-    pub(crate) workers: &'deps mut dyn Workers,
+    pub(crate) call: CallApp<'deps>,
+    pub(crate) registered: &'deps dyn Fn() -> Result<Option<String>, String>,
     pub(crate) now: &'deps dyn Fn() -> ZonedDateTime,
     pub(crate) log: &'deps dyn Log,
     // Shows the owner a notification with a subtitle and a message, without waiting.
@@ -334,7 +336,7 @@ fn deliver(
         return;
     }
     let worker = entry.link.worker.as_str();
-    let sender = match deps.workers.sender_of(worker) {
+    let sender = match sender_for((deps.registered)(), worker) {
         Ok(sender) => sender,
         Err(missing) => {
             if watch::hold_for_sender(&mut entry.state, &missing) {
@@ -348,7 +350,8 @@ fn deliver(
             return;
         }
     };
-    let Some(view) = deps.workers.look(
+    let Some(view) = worker_view(
+        &mut deps.call,
         &sender,
         worker,
         entry.state.delivered.as_ref(),
@@ -436,7 +439,7 @@ fn send(
     entry.before = sending.marked.clone();
 
     let sent_at = (deps.now)().timestamp();
-    let sent = deps.workers.send(sender, worker, &sending.prompt);
+    let (sent, _) = send_to_thread(&mut deps.call, sender, worker, &sending.prompt);
     let result = watch::finish_send(
         &mut entry.state,
         sending,
@@ -477,16 +480,13 @@ mod tests {
     use serde_json::{Map, Value, json};
 
     use super::*;
-    use crate::{
-        app::{
-            time,
-            watch::{
-                pr::{ItemKind, PrComment, PrDetail, ReadError, ReadErrorKind},
-                reviewers::ReviewBot,
-                state::{BotStatus, WatchStatus, bot_key},
-            },
+    use crate::app::{
+        time,
+        watch::{
+            pr::{ItemKind, PrComment, PrDetail, ReadError, ReadErrorKind},
+            reviewers::ReviewBot,
+            state::{BotStatus, WatchStatus, bot_key},
         },
-        infra::harnexus::{CallApp, CodexWorkers},
     };
 
     const PR: &str = "https://github.com/org/pay/pull/7";
@@ -1232,12 +1232,12 @@ mod tests {
 
         fn cycle_over(&self, over: &mut HashSet<String>) {
             let mut github = FakeGitHub(self);
-            let mut workers = self.workers();
             let now = || self.world.borrow().now.to_zoned_datetime(TimeZone::UTC);
             let mut deps = CycleDeps {
                 paths: &self.paths,
                 github: &mut github,
-                workers: &mut workers,
+                call: self.call(),
+                registered: &|| Ok(self.world.borrow().sender.clone()),
                 now: &now,
                 log: &self.logs,
                 notify: &|subtitle, message| {
@@ -1257,14 +1257,14 @@ mod tests {
             pause: &mut dyn FnMut(Duration),
         ) -> Result<(), Failure> {
             let mut github = FakeGitHub(self);
-            let mut workers = self.workers();
             let now = || self.world.borrow().now.to_zoned_datetime(TimeZone::UTC);
             watch_forever(
                 Watch {
                     cycle: CycleDeps {
                         paths: &self.paths,
                         github: &mut github,
-                        workers: &mut workers,
+                        call: self.call(),
+                        registered: &|| Ok(self.world.borrow().sender.clone()),
                         now: &now,
                         log: &self.logs,
                         notify: &|subtitle, message| {
@@ -1288,15 +1288,14 @@ mod tests {
                 .push((subtitle.to_owned(), message.to_owned()));
         }
 
-        fn workers(&self) -> CodexWorkers<'_> {
-            let call: CallApp<'_> = Box::new(|caller, tool, arguments| {
+        fn call(&self) -> CallApp<'_> {
+            Box::new(|caller, tool, arguments| {
                 self.call_app(
                     caller,
                     super::super::watch_tool(tool, &arguments),
                     &arguments,
                 )
-            });
-            CodexWorkers::new(call, Box::new(|| Ok(self.world.borrow().sender.clone())))
+            })
         }
 
         fn call_app(
