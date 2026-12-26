@@ -14,12 +14,7 @@ use crate::{
         config::WatchConfig,
         pr::{self, GitHub, PrRef},
     },
-    infra::{
-        command::ExternalCommand,
-        record::{self, JsonLayout},
-        stop::StopRequest,
-        watch_record,
-    },
+    infra::{command::ExternalCommand, record, stop::StopRequest, watch_record},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,12 +57,7 @@ fn load(root: &Path) -> Result<Vec<Subscription>, Failure> {
 }
 
 fn save(root: &Path, subscriptions: &[Subscription]) -> Result<(), Failure> {
-    record::save_json(
-        &root.join("merge-notices.json"),
-        &subscriptions,
-        JsonLayout::OneSpace,
-    )
-    .map_err(Failure::State)
+    record::save_json(&root.join("merge-notices.json"), &subscriptions).map_err(Failure::State)
 }
 
 pub(super) fn register(

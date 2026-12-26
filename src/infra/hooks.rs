@@ -6,7 +6,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::record::{self, JsonLayout};
+use super::record;
 
 // The tool Codex and the harnexus link for Claude both name send_message_to_thread.
 pub(crate) const SEND_TO_THREAD: &str = "^mcp__.*__send_message_to_thread$";
@@ -31,8 +31,7 @@ pub(crate) fn install(path: &Path, handler: &Handler<'_>) -> Result<(), String> 
     let changed = register(&mut config, handler)
         .ok_or_else(|| format!("{}: invalid hooks config", path.display()))?;
     if changed {
-        record::save_json(path, &config, JsonLayout::TwoSpacesAndNewline)
-            .map_err(|error| error.to_string())?;
+        record::save_json(path, &config).map_err(|error| error.to_string())?;
         // The file is shared with the apps that read it, so it keeps the access it had.
         if let Some(mode) = mode {
             fs::set_permissions(path, Permissions::from_mode(mode))
@@ -94,8 +93,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("temporary directory");
         let target = directory.path().join("dotfiles/settings.json");
         let link = directory.path().join("settings.json");
-        record::save_json(&target, &json!({}), JsonLayout::TwoSpacesAndNewline)
-            .expect("write settings");
+        record::save_json(&target, &json!({})).expect("write settings");
         fs::set_permissions(&target, Permissions::from_mode(0o644)).expect("set access");
         symlink(&target, &link).expect("link settings");
 

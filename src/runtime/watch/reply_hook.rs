@@ -108,7 +108,7 @@ mod tests {
             pr::{PrLink, PrRef},
             state::{Delivered, WatchState, WatchStatus},
         },
-        infra::record::{self, JsonLayout},
+        infra::record,
     };
 
     #[test]
@@ -120,7 +120,6 @@ mod tests {
         record::save_json(
             &claude,
             &json!({"model": "opus", "hooks": {"PreToolUse": [other]}, "env": {"A": "1"}}),
-            JsonLayout::TwoSpacesAndNewline,
         )
         .expect("write settings");
         let files = HookFiles {
@@ -165,12 +164,7 @@ mod tests {
         let home = tempfile::tempdir().expect("temporary home");
         let codex = home.path().join("hooks.json");
         let claude = home.path().join("settings.json");
-        record::save_json(
-            &claude,
-            &json!({"hooks": []}),
-            JsonLayout::TwoSpacesAndNewline,
-        )
-        .expect("write settings");
+        record::save_json(&claude, &json!({"hooks": []})).expect("write settings");
 
         let installed = install(
             &HookFiles {

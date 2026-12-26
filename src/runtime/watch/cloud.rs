@@ -21,7 +21,7 @@ use crate::{
     infra::{
         command::{ToolCall, run_tool},
         harnexus::{Bridge, CallTimeouts, result_text},
-        record::{self, BaseDirectories, JsonLayout},
+        record::{self, BaseDirectories},
         stop::StopRequest,
         watch_record::{self, WatchPaths},
     },
@@ -246,8 +246,7 @@ fn scan(
 
 fn save_checkpoint(path: &Path, newest: Option<String>) -> Result<(), &'static str> {
     if let Some(turn) = newest {
-        record::save_json(path, &turn, JsonLayout::OneSpace)
-            .map_err(|_| "checkpoint write failed")?;
+        record::save_json(path, &turn).map_err(|_| "checkpoint write failed")?;
     }
     Ok(())
 }
