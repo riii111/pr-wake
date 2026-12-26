@@ -20,10 +20,16 @@ pub(crate) struct BaseDirectories {
     state_home: PathBuf,
 }
 
-// The kernel releases the lock when the file closes, so a crashed holder never leaves it behind.
 #[derive(Debug)]
 pub(crate) struct ProcessLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for ProcessLock {
+    fn drop(&mut self) {
+        // A child may still hold a duplicate descriptor, so closing ours alone may leave the lock held.
+        let _ = self.file.unlock();
+    }
 }
 
 #[derive(Debug)]
@@ -261,23 +267,24 @@ fn create_temporary(path: &Path) -> io::Result<(PathBuf, File)> {
 }
 
 fn acquire_lock(path: &Path) -> io::Result<Option<ProcessLock>> {
-    let mut file = open_lock(path)?;
+    let file = open_lock(path)?;
     match file.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => return Ok(None),
         Err(TryLockError::Error(error)) => return Err(error),
     }
 
+    let mut lock = ProcessLock { file };
     // The file is emptied only once the lock is held, so a waiting process never clears the holder's PID.
-    file.set_len(0)?;
-    writeln!(file, "{}", process::id())?;
-    Ok(Some(ProcessLock { _file: file }))
+    lock.file.set_len(0)?;
+    writeln!(lock.file, "{}", process::id())?;
+    Ok(Some(lock))
 }
 
 fn acquire_shared_lock(path: &Path) -> io::Result<Option<ProcessLock>> {
     let file = open_lock(path)?;
     match file.try_lock_shared() {
-        Ok(()) => Ok(Some(ProcessLock { _file: file })),
+        Ok(()) => Ok(Some(ProcessLock { file })),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => Err(error),
     }
@@ -476,14 +483,41 @@ mod tests {
         let first = hold_lock(&path)
             .expect("lock")
             .expect("the first holder gets the lock");
+        let _duplicate = first.file.try_clone().expect("duplicate the lock file");
         let second = hold_lock(&path).expect("try the lock again");
-        drop(first);
-        let third = hold_lock(&path).expect("lock after the release");
+        let holder = fs::read_to_string(&path).expect("read the lock file");
 
         assert!(second.is_none());
-        assert!(third.is_some());
-        let holder = fs::read_to_string(&path).expect("read the lock file");
         assert_eq!(holder, format!("{}\n", process::id()));
+
+        drop(first);
+
+        assert!(hold_lock(&path).expect("lock after the release").is_some());
+    }
+
+    #[test]
+    fn shared_locks_block_exclusive_access_until_the_last_holder_drops() {
+        let directory = tempfile::tempdir().expect("create a directory");
+        let path = directory.path().join("review.lock");
+        let first = hold_shared_lock(&path)
+            .expect("lock for reading")
+            .expect("the first reader gets the lock");
+        let last = hold_shared_lock(&path)
+            .expect("lock for reading again")
+            .expect("the second reader shares the lock");
+        let _duplicate = last.file.try_clone().expect("duplicate the lock file");
+
+        drop(first);
+
+        assert!(hold_lock(&path).expect("lock with one reader").is_none());
+
+        drop(last);
+
+        assert!(
+            hold_lock(&path)
+                .expect("lock after both releases")
+                .is_some()
+        );
     }
 
     fn record(status: &str) -> Record {
