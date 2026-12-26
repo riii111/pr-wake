@@ -46,7 +46,7 @@ pub(super) fn denial(event: &Value, watch_state: &Path) -> Result<Option<Value>,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infra::record::{self, JsonLayout};
+    use crate::infra::record;
 
     #[test]
     fn install_preserves_other_hooks_and_updates_its_own_without_duplicates() {
@@ -54,7 +54,7 @@ mod tests {
         let path = home.path().join(".codex/hooks.json");
         let existing = json!({"matcher": SEND_TO_THREAD, "hooks": [{"type": "command", "command": "other hook"}]});
         let config = json!({"hooks": {"PreToolUse": [existing]}});
-        record::save_json(&path, &config, JsonLayout::TwoSpacesAndNewline).expect("write hooks");
+        record::save_json(&path, &config).expect("write hooks");
 
         let state = home.path().join("watcher's state");
         install(home.path(), "/old/pr-wake", &state).expect("install hook");

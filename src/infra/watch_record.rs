@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::record::{self, BaseDirectories, JsonLayout, ProcessLock, RecordError};
+use super::record::{self, BaseDirectories, ProcessLock, RecordError};
 use crate::app::{
     time,
     watch::{
@@ -83,19 +83,11 @@ pub(crate) fn load_link(root: &Path, pr: &PrRef) -> Result<Option<PrLink>, Recor
 
 pub(crate) fn record_link(root: &Path, link: &PrLink) -> Result<(), RecordError> {
     // The running watch alone writes a PR's state and notices the new chat itself, so only the link is written.
-    record::save_json(
-        &pr_directory(root, &link.pr).join(LINK),
-        &stored_link(link),
-        JsonLayout::OneSpace,
-    )
+    record::save_json(&pr_directory(root, &link.pr).join(LINK), &stored_link(link))
 }
 
 pub(crate) fn discover_link(root: &Path, link: &PrLink) -> Result<bool, RecordError> {
-    record::save_new_json(
-        &pr_directory(root, &link.pr).join(LINK),
-        &stored_link(link),
-        JsonLayout::OneSpace,
-    )
+    record::save_new_json(&pr_directory(root, &link.pr).join(LINK), &stored_link(link))
 }
 
 fn stored_link(link: &PrLink) -> StoredLink {
@@ -109,11 +101,7 @@ fn stored_link(link: &PrLink) -> StoredLink {
 }
 
 pub(crate) fn record_sender(root: &Path, thread: &str, at: &str) -> Result<(), RecordError> {
-    record::save_json(
-        &root.join(SENDER),
-        &StoredSender { thread, at },
-        JsonLayout::OneSpace,
-    )
+    record::save_json(&root.join(SENDER), &StoredSender { thread, at })
 }
 
 pub(crate) fn load_sender(root: &Path) -> Result<Option<String>, RecordError> {
@@ -137,7 +125,7 @@ pub(crate) fn save_watch_state(
     pr: &PrRef,
     state: &WatchState,
 ) -> Result<(), RecordError> {
-    record::save_json(&state_path(root, pr), state, JsonLayout::OneSpace)
+    record::save_json(&state_path(root, pr), state)
 }
 
 pub(crate) fn pr_key(pr: &PrRef) -> String {
@@ -201,7 +189,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_state_is_written_with_one_space_and_read_back_intact() {
+    fn saved_state_round_trips_with_its_recorded_status() {
         let root = tempfile::tempdir().expect("create a directory");
         let saved = WatchState {
             status: WatchStatus::Halted,
@@ -221,10 +209,9 @@ mod tests {
 
         let path = root.path().join("02bff83354bf169d").join("state.json");
         let written = fs::read_to_string(path).expect("read the record");
-        assert!(
-            written.starts_with("{\n \"status\": \"halted\",\n"),
-            "{written}"
-        );
+        let record: Value = serde_json::from_str(&written).expect("parse the record");
+
+        assert_eq!(record["status"], "halted");
         let loaded = load_watch_state(root.path(), &pay(7)).expect("load the state");
         assert_eq!(loaded, saved);
     }
@@ -263,7 +250,7 @@ mod tests {
     }
 
     #[test]
-    fn link_is_written_with_one_space_and_read_back() {
+    fn saved_link_keeps_its_fields_and_ignores_repository_case() {
         let root = tempfile::tempdir().expect("create a directory");
         let link = link_of(7, "worker");
 
@@ -272,8 +259,11 @@ mod tests {
         let written = fs::read_to_string(root.path().join("02bff83354bf169d").join(LINK))
             .expect("read the link");
         assert_eq!(
-            written,
-            "{\n \"repo\": \"org/pay\",\n \"number\": 7,\n \"url\": \"https://github.com/org/pay/pull/7\",\n \"worker\": \"worker\",\n \"linkedAt\": \"2026-10-20T00:00:00.000Z\"\n}"
+            serde_json::from_str::<Value>(&written).expect("parse link"),
+            json!({
+                "repo": "org/pay", "number": 7, "url": "https://github.com/org/pay/pull/7",
+                "worker": "worker", "linkedAt": "2026-10-20T00:00:00.000Z"
+            })
         );
         let mixed_case = PrRef {
             repo: "ORG/Pay".to_owned(),

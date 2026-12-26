@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    record::{self, BaseDirectories, JsonLayout, ProcessLock, RecordError},
+    record::{self, BaseDirectories, ProcessLock, RecordError},
     watch_record::pr_key,
 };
 use crate::app::{
@@ -105,16 +105,12 @@ pub(crate) fn load_state(paths: &ReviewPaths) -> Result<Option<ReviewState>, Rec
 }
 
 pub(crate) fn save_state(paths: &ReviewPaths, state: &ReviewState) -> Result<(), RecordError> {
-    record::save_json(&paths.state_file(), state, JsonLayout::TwoSpacesAndNewline)
+    record::save_json(&paths.state_file(), state)
 }
 
 pub(crate) fn record_chat(paths: &ReviewPaths, chat: &ReviewChat) -> Result<(), RecordError> {
     // A chat links its PR while the review runs, so each link has its own file rather than a place in the state.
-    record::save_json(
-        &chat_path(paths, &chat.repo, chat.number),
-        chat,
-        JsonLayout::TwoSpacesAndNewline,
-    )
+    record::save_json(&chat_path(paths, &chat.repo, chat.number), chat)
 }
 
 pub(crate) fn load_chat(
@@ -132,11 +128,7 @@ pub(crate) fn request_now(
 ) -> Result<(), RecordError> {
     // The running review holds the lock on the state, so each request gets its own file and none overwrites another.
     let name = format!("{}-{}.json", at.as_nanosecond(), process::id());
-    record::save_json(
-        &paths.state.join(NOW).join(name),
-        request,
-        JsonLayout::TwoSpacesAndNewline,
-    )
+    record::save_json(&paths.state.join(NOW).join(name), request)
 }
 
 pub(crate) fn take_now_requests(
@@ -168,11 +160,7 @@ pub(crate) fn save_selection(
     id: &str,
     record: &SelectionRecord,
 ) -> Result<(), RecordError> {
-    record::save_json(
-        &selection_path(paths, id),
-        record,
-        JsonLayout::TwoSpacesAndNewline,
-    )
+    record::save_json(&selection_path(paths, id), record)
 }
 
 pub(crate) fn load_selection(
@@ -188,11 +176,7 @@ pub(crate) fn create_selection(
     id: &str,
     record: &SelectionRecord,
 ) -> Result<bool, RecordError> {
-    record::save_new_json(
-        &selection_path(paths, id),
-        record,
-        JsonLayout::TwoSpacesAndNewline,
-    )
+    record::save_new_json(&selection_path(paths, id), record)
 }
 
 pub(crate) fn remove_selection(paths: &ReviewPaths, id: &str) -> Result<(), RecordError> {
@@ -221,11 +205,7 @@ pub(crate) fn selection_ids(
 }
 
 pub(crate) fn record_run(paths: &ReviewPaths, run: &str) -> Result<(), RecordError> {
-    record::save_json(
-        &paths.state.join(RUN),
-        &Run { id: run.to_owned() },
-        JsonLayout::TwoSpacesAndNewline,
-    )
+    record::save_json(&paths.state.join(RUN), &Run { id: run.to_owned() })
 }
 
 pub(crate) fn load_run(paths: &ReviewPaths) -> Result<Option<String>, RecordError> {
@@ -287,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn state_is_saved_in_its_layout_and_read_back() {
+    fn saved_state_keeps_its_default_fields_and_round_trips() {
         let directory = tempfile::tempdir().expect("create a directory");
         let paths = ReviewPaths {
             config: directory.path().join("review.json"),
@@ -298,9 +278,14 @@ mod tests {
         save_state(&paths, &ReviewState::default()).expect("save the state");
 
         assert_eq!(missing, None);
+        let written = fs::read_to_string(paths.state_file()).expect("read the file");
+        assert!(written.ends_with('\n'));
         assert_eq!(
-            fs::read_to_string(paths.state_file()).expect("read the file"),
-            "{\n  \"version\": 1,\n  \"login\": \"\",\n  \"requests\": {},\n  \"prs\": {},\n  \"lastPoll\": \"0001-01-01T00:00:00Z\"\n}\n"
+            serde_json::from_str::<serde_json::Value>(&written).expect("parse the state"),
+            serde_json::json!({
+                "version": 1, "login": "", "requests": {}, "prs": {},
+                "lastPoll": "0001-01-01T00:00:00Z"
+            })
         );
         assert_eq!(
             load_state(&paths).expect("read the state"),
