@@ -1327,6 +1327,7 @@ mod tests {
         );
         let now = || noon();
         let stop = StopRequest::default();
+        let mut pauses = 0;
 
         let ended = cycle::watch_forever(
             Watch {
@@ -1340,7 +1341,10 @@ mod tests {
                     merge_send: &|_| None,
                 },
                 stop: &stop,
-                pause: &mut |_| {},
+                pause: &mut |_| {
+                    pauses += 1;
+                    assert_eq!(pauses, 1, "watch continued after an unsupported bridge");
+                },
                 replaced: None,
                 ended: &|| ended_by(&unsupported),
             },

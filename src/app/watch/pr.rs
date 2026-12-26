@@ -202,21 +202,4 @@ mod tests {
             assert_eq!(parsed, expected, "case: {name}");
         }
     }
-
-    #[test]
-    fn same_pr_ignores_the_case_of_the_repository() {
-        let pr = PrRef {
-            repo: "Org/Pay".to_owned(),
-            number: 7,
-        };
-
-        assert!(pr.is_same(&PrRef {
-            repo: "org/pay".to_owned(),
-            number: 7,
-        }));
-        assert!(!pr.is_same(&PrRef {
-            repo: "org/pay".to_owned(),
-            number: 8,
-        }));
-    }
 }

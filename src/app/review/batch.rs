@@ -391,6 +391,12 @@ mod tests {
                 Plan::Report(ReportReason::ApprovedByOther),
             ),
             (
+                "approval_then_changes_requested",
+                &[][..],
+                &[("sato", "APPROVED"), ("sato", "CHANGES_REQUESTED")][..],
+                Plan::Start,
+            ),
+            (
                 "approval_dismissed",
                 &["sato"][..],
                 &[("sato", "APPROVED"), ("sato", "DISMISSED")][..],

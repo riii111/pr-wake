@@ -266,13 +266,17 @@ mod tests {
         );
     }
 
+    fn paths_in(root: &Path) -> ReviewPaths {
+        ReviewPaths {
+            config: root.join("review.json"),
+            state: root.join("review"),
+        }
+    }
+
     #[test]
     fn saved_state_keeps_its_default_fields_and_round_trips() {
         let directory = tempfile::tempdir().expect("create a directory");
-        let paths = ReviewPaths {
-            config: directory.path().join("review.json"),
-            state: directory.path().join("review"),
-        };
+        let paths = paths_in(directory.path());
         let missing = load_state(&paths).expect("read the missing state");
 
         save_state(&paths, &ReviewState::default()).expect("save the state");
@@ -296,10 +300,7 @@ mod tests {
     #[test]
     fn chat_is_found_under_any_case_of_the_repository_and_replaced_by_a_later_link() {
         let directory = tempfile::tempdir().expect("create a directory");
-        let paths = ReviewPaths {
-            config: directory.path().join("review.json"),
-            state: directory.path().join("review"),
-        };
+        let paths = paths_in(directory.path());
         let chat = |thread: &str| ReviewChat {
             repo: "Acme/App".to_owned(),
             number: 12,
@@ -323,10 +324,7 @@ mod tests {
     #[test]
     fn now_requests_are_taken_once_in_the_order_they_came() {
         let directory = tempfile::tempdir().expect("create a directory");
-        let paths = ReviewPaths {
-            config: directory.path().join("review.json"),
-            state: directory.path().join("review"),
-        };
+        let paths = paths_in(directory.path());
         let at = |text: &str| text.parse::<Timestamp>().expect("parse the time");
         let one_pr = NowRequest {
             pr: Some("acme/app#12".to_owned()),
@@ -351,10 +349,7 @@ mod tests {
     #[test]
     fn selection_is_created_only_once_and_the_first_record_kept() {
         let directory = tempfile::tempdir().expect("create a directory");
-        let paths = ReviewPaths {
-            config: directory.path().join("review.json"),
-            state: directory.path().join("review"),
-        };
+        let paths = paths_in(directory.path());
         let first = SelectionRecord {
             run: "run-1".to_owned(),
             ..SelectionRecord::of(&["acme/app#12@30".to_owned()])

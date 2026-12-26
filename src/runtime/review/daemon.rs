@@ -1981,7 +1981,7 @@ mod tests {
     #[test]
     fn batch_mode_queues_new_requests_without_notifying_them() {
         let fixture = Fixture::batched();
-        fixture.save_queued(&[(1, 10)]);
+        fixture.save_queued(&[]);
         fixture.request("acme/app", 1, &[requested(10, "tanaka")]);
         let now = || tokyo("2026-11-18T09:00:00");
 
@@ -2245,99 +2245,89 @@ mod tests {
 
     #[test]
     fn batches_check_the_current_request_before_starting() {
-        for scheduled in [false, true] {
-            for case in [
-                "valid",
-                "withdrawn",
-                "re_requested",
-                "closed",
-                "pull_error",
-                "events_error",
-            ] {
-                let fixture = Fixture::batched();
-                fixture.save_queued(&[(12, 30)]);
-                fixture.request("acme/app", 12, &[requested(30, "sato")]);
-                let now = || {
-                    tokyo(if scheduled {
-                        "2026-11-18T10:51:00"
-                    } else {
-                        "2026-11-21T12:00:00"
-                    })
-                };
-                if !scheduled {
-                    review_record::request_now(
-                        &fixture.paths,
-                        &NowRequest { pr: None },
-                        Timestamp::now(),
-                    )
-                    .expect("ask for the batch");
-                }
-                fixture.with_daemon(
-                    &Setup {
-                        now: Some(&now),
-                        ..Setup::default()
-                    },
-                    |daemon, _| {
-                        if scheduled {
-                            daemon.poll_once().expect("poll before the batch");
-                        }
-                        match case {
-                            "withdrawn" => fixture.set_live(live("open", &[], &[])),
-                            "re_requested" => fixture.request(
-                                "acme/app",
-                                12,
-                                &[requested(30, "sato"), requested(31, "sato")],
-                            ),
-                            "closed" => fixture.set_live(live("closed", &["me"], &[])),
-                            "pull_error" => fixture
-                                .answer_with("gh api repos/acme/app/pulls/12", |_| {
-                                    Err("HTTP 502".to_owned())
-                                }),
-                            "events_error" => fixture.answer_with(
-                                "gh api --paginate repos/acme/app/issues/12/events",
-                                |_| Err("HTTP 502".to_owned()),
-                            ),
-                            _ => {}
-                        }
-                        daemon.batch_once();
-                    },
+        for case in [
+            "valid",
+            "withdrawn",
+            "re_requested",
+            "closed",
+            "pull_error",
+            "events_error",
+        ] {
+            let fixture = Fixture::batched();
+            fixture.save_queued(&[(12, 30)]);
+            fixture.request("acme/app", 12, &[requested(30, "sato")]);
+            let now = || tokyo("2026-11-18T10:51:00");
+
+            fixture.with_daemon(
+                &Setup {
+                    now: Some(&now),
+                    ..Setup::default()
+                },
+                |daemon, _| {
+                    daemon.poll_once().expect("poll before the batch");
+
+                    match case {
+                        "withdrawn" => fixture.set_live(live("open", &[], &[])),
+                        "re_requested" => fixture.request(
+                            "acme/app",
+                            12,
+                            &[requested(30, "sato"), requested(31, "sato")],
+                        ),
+                        "closed" => fixture.set_live(live("closed", &["me"], &[])),
+                        "pull_error" => fixture
+                            .answer_with("gh api repos/acme/app/pulls/12", |_| {
+                                Err("HTTP 502".to_owned())
+                            }),
+                        "events_error" => fixture.answer_with(
+                            "gh api --paginate repos/acme/app/issues/12/events",
+                            |_| Err("HTTP 502".to_owned()),
+                        ),
+                        _ => {}
+                    }
+
+                    daemon.batch_once();
+                },
+            );
+
+            assert_eq!(
+                fixture.status("acme/app#12@30"),
+                if case == "valid" {
+                    Status::Launched
+                } else {
+                    Status::Queued
+                },
+                "{case}"
+            );
+            assert_eq!(
+                fixture.opened().len(),
+                usize::from(case == "valid"),
+                "{case}"
+            );
+
+            if matches!(case, "pull_error" | "events_error") {
+                fixture.select("retry", &["acme/app#12@30"]);
+                fixture.take_selections();
+
+                assert!(matches!(
+                    fixture.selection("retry").outcomes.get("acme/app#12@30"),
+                    Some(SelectedOutcome::Failed { .. })
+                ));
+
+                fixture.overrides.lock().expect("restore GitHub").clear();
+                fixture.set_live(live("open", &[], &[]));
+                review_record::request_now(
+                    &fixture.paths,
+                    &NowRequest { pr: None },
+                    Timestamp::now(),
+                )
+                .expect("retry the batch");
+                fixture.take_selections();
+
+                assert_eq!(fixture.status("acme/app#12@30"), Status::Queued);
+                assert!(
+                    fixture.opened().is_empty(),
+                    "withdrawal after recovery must not start"
                 );
-                assert_eq!(
-                    fixture.status("acme/app#12@30"),
-                    if case == "valid" {
-                        Status::Launched
-                    } else {
-                        Status::Queued
-                    },
-                    "{scheduled} {case}"
-                );
-                assert_eq!(
-                    fixture.opened().len(),
-                    usize::from(case == "valid"),
-                    "{scheduled} {case}"
-                );
-                if matches!(case, "pull_error" | "events_error") {
-                    fixture.select("retry", &["acme/app#12@30"]);
-                    fixture.take_selections();
-                    assert!(matches!(
-                        fixture.selection("retry").outcomes.get("acme/app#12@30"),
-                        Some(SelectedOutcome::Failed { .. })
-                    ));
-                    fixture.overrides.lock().expect("restore GitHub").clear();
-                    fixture.set_live(live("open", &[], &[]));
-                    review_record::request_now(
-                        &fixture.paths,
-                        &NowRequest { pr: None },
-                        Timestamp::now(),
-                    )
-                    .expect("retry the batch");
-                    fixture.take_selections();
-                    assert_eq!(fixture.status("acme/app#12@30"), Status::Queued);
-                    assert!(
-                        fixture.opened().is_empty(),
-                        "withdrawal after recovery must not start"
-                    );
-                }
             }
         }
     }

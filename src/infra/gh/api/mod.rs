@@ -424,8 +424,16 @@ mod tests {
             json!({ "nodes": [], "pageInfo": { "hasNextPage": true, "endCursor": null } }),
             json!({ "nodes": [null], "pageInfo": { "hasNextPage": false } }),
         ] {
+            let mut data = pull();
+            data["reviews"] = connection.clone();
+            let recorder = Recorder::new();
+            let mut api = recorder
+                .api(|_| answer(&json!({ "data": { "repository": { "pullRequest": data } } })));
+
+            let result = api.detail("owner", &pay(), &[]);
+
             assert!(
-                validate_reviews_page(Some(&connection)).is_err(),
+                matches!(result, Err(error) if error.message == "incomplete reviews page"),
                 "{connection}"
             );
         }
