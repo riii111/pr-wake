@@ -1,0 +1,53 @@
+id: test-assertion-spacing
+valid:
+  - |-
+    #[test]
+    fn compares_both_fields() {
+        let result = run();
+
+        assert_eq!(result.id, 1);
+        assert_ne!(result.name, "");
+    }
+  - |-
+    #[test]
+    fn only_assertions() {
+        assert!(ready());
+        assert_eq!(count(), 1);
+    }
+  - |-
+    fn helper() {
+        let result = run();
+        assert!(result.is_ok());
+    }
+  - |-
+    #[test]
+    fn check_each_result() {
+        for value in values() {
+            let result = run(value);
+            assert!(result.is_ok());
+        }
+    }
+invalid:
+  - |-
+    #[test]
+    fn result() {
+        let value = run();
+        assert!(value.is_some());
+    }
+  - |-
+    #[rstest::rstest]
+    #[case::empty(0)]
+    fn changed(#[case] initial: usize) {
+        let mut values = vec![initial];
+
+        values.clear();
+        assert_eq!(values.len(), 0);
+    }
+  - |-
+    #[rstest]
+    #[case::ready(true)]
+    fn differs(#[case] ready: bool) {
+        let actual = run(ready)
+            .expect("result");
+        assert_ne!(actual, 0);
+    }

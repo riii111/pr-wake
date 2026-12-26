@@ -394,6 +394,7 @@ mod tests {
         let hits = gh.rest(|rest| rest.search_pull_requests("is:pr user:acme"));
 
         let hits = hits.expect("the search answers");
+
         assert_eq!(
             hits.iter()
                 .map(|hit| (hit.repo.as_str(), hit.number))
@@ -558,6 +559,7 @@ mod tests {
             reason: reason.to_owned(),
             pr: pr.map(|number| ("acme/app".to_owned(), number)),
         };
+
         assert_eq!(
             threads,
             Ok(vec![

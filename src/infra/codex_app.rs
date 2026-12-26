@@ -60,6 +60,7 @@ mod tests {
         let query = link
             .strip_prefix("codex://new?")
             .expect("the new chat route");
+
         assert!(!query.contains([' ', '\n', '#', '+']), "{link}");
         let (prompt_part, path_part) = query.split_once('&').expect("two parameters");
         assert_eq!(

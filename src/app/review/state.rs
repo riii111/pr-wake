@@ -704,6 +704,7 @@ mod tests {
             let state = serde_json::from_str::<ReviewState>(SAVED_STATE).expect("read the state");
 
             let request = &state.requests["acme/app#1@10"];
+
             assert_eq!(state.login.as_deref(), Some("me"));
             assert_eq!(state.last_poll, None);
             assert_eq!(state.last_batch, None);

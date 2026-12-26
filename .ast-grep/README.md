@@ -12,4 +12,9 @@ lefthook install # Enable the pre-commit hook (once).
 
 The hook scans source files; CI runs both rule tests and the scan.
 
+In Rust tests, leave a blank line between setup, action and assertions. The
+`test-assertion-spacing` rule flags a top-level assertion after a statement when
+the test has no blank line before any `assert!`, `assert_eq!` or `assert_ne!`.
+It leaves assertion-only tests and the boundaries between individual steps to the author.
+
 Checks use source syntax; they do not expand macros or resolve modules across files.

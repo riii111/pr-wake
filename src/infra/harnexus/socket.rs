@@ -189,6 +189,7 @@ mod tests {
         let answer = exchange(client, "{}", started + timeout, &StopRequest::default());
 
         let waited = started.elapsed();
+
         assert_eq!(
             answer.map_err(|failure| failure.code),
             Err(Some("ETIMEDOUT"))
@@ -223,6 +224,7 @@ mod tests {
 
         let waited = requested_at.elapsed();
         let failure = answer.expect_err("stopped");
+
         assert!(failure.connected);
         assert_eq!(failure.message, "stopped by a stop request");
         assert!(

@@ -65,6 +65,7 @@ mod tests {
         let hooks = installed["hooks"]["PreToolUse"]
             .as_array()
             .expect("hook groups");
+
         assert_eq!(hooks.len(), 2);
         assert_eq!(hooks[0], existing);
         assert_eq!(
@@ -80,6 +81,7 @@ mod tests {
     fn only_the_registered_sender_is_rejected() {
         let state = tempfile::tempdir().expect("temporary state");
         let call = |target| json!({"tool_input": {"threadId": target}});
+
         assert_eq!(denial(&call("sender"), state.path()), Ok(None));
         watch_record::record_sender(state.path(), "sender", "2026-11-26T00:00:00Z")
             .expect("record sender");

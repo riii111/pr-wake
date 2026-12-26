@@ -597,6 +597,7 @@ mod tests {
         let view = look(call, Some(&sent(100_000, prompt)));
 
         let calls = calls.borrow();
+
         assert_eq!(calls.len(), 1);
         assert_eq!(
             (calls[0].0.as_str(), calls[0].1.as_str()),

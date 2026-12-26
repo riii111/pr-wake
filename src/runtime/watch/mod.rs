@@ -944,6 +944,7 @@ mod tests {
             let ran = dry_run(&records.paths, &mut github(&asked), &[]);
 
             let report = serde_json::to_value(ran.expect("dry run")).expect("write the report");
+
             assert_eq!(*asked.borrow(), ["open owner org/pay", "owner org/pay#7"]);
             assert_eq!(
                 watch_record::load_watch_state(&records.paths.state, &pay(7)).expect("load"),
@@ -1087,6 +1088,7 @@ mod tests {
                 .map(|pr| pr["status"].as_str().unwrap_or_default().to_owned())
                 .collect::<Vec<_>>();
             statuses.sort();
+
             assert_eq!(statuses, ["unreadable", "watching"]);
             assert_eq!(shown["sender"], Value::Null);
             assert!(shown["senderError"].is_string(), "{shown}");
@@ -1391,6 +1393,7 @@ mod tests {
         call = watched_call(&bridge, &unsupported, &log);
         call("sender", "read_thread", Map::new());
         let calls = calls.borrow();
+
         assert_eq!(calls[0].0, "send_to_ordinary_thread");
         assert_eq!(
             calls[0].1,

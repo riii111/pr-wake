@@ -471,6 +471,7 @@ mod tests {
             .into_iter()
             .map(|bot| bot.status)
             .collect::<Vec<_>>();
+
         assert_eq!(
             statuses,
             [Some(BotProgress::CheckRun("Other Review".to_owned()))]

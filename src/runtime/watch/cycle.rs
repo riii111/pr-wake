@@ -600,6 +600,7 @@ mod tests {
             });
             fixture.cycle();
             let prompt = fixture.prompt(0);
+
             assert!(prompt.contains("pushは保留"), "{prompt}");
             assert!(prompt.contains("discussion_r1"), "{prompt}");
         }
@@ -631,6 +632,7 @@ mod tests {
             });
             fixture.cycle();
             let prompt = fixture.prompt(0);
+
             assert!(prompt.contains("discussion_r1"), "{prompt}");
             assert!(!prompt.contains("pushは"), "{prompt}");
         }
@@ -672,6 +674,7 @@ mod tests {
             fixture.cycle();
 
             let sent = fixture.sent();
+
             assert_eq!(sent.len(), 1);
             assert_eq!(
                 (
@@ -711,6 +714,7 @@ mod tests {
             fixture.cycle();
 
             let saved = fixture.state();
+
             assert_eq!(fixture.sent().len(), 1);
             assert_eq!(saved.status, WatchStatus::Halted);
             assert!(
@@ -988,6 +992,7 @@ mod tests {
                 world.autonomous = vec!["worker".into(), "next".into()];
             });
             fixture.cycle();
+
             assert!(fixture.sent().is_empty());
             assert_ne!(fixture.state().pending, []);
 
@@ -1020,6 +1025,7 @@ mod tests {
             fixture.cycle();
             fixture.later(1);
             fixture.cycle();
+
             assert!(fixture.sent().is_empty());
             assert_ne!(fixture.state().pending, []);
         }

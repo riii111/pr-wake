@@ -309,6 +309,7 @@ mod tests {
         };
 
         poll_once(dir.path(), &config, "CLOSED", &send);
+
         assert!(messages.borrow().is_empty());
 
         poll_once(dir.path(), &config, "MERGED", &send);
@@ -322,6 +323,7 @@ mod tests {
         poll_once(dir.path(), &config, "MERGED", &accept);
 
         let messages = messages.borrow();
+
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0], messages[1]);
         assert_eq!(messages[0]["threadId"], "parent");
@@ -347,12 +349,14 @@ mod tests {
             messages.borrow_mut().push(input.clone());
             None
         };
+
         poll_once(dir.path(), &config, "MERGED", &send);
 
         assert_eq!(messages.borrow().len(), 1);
 
         unregister(dir.path(), PR, "parent-b", "generation-b").expect("unregister B");
         register(dir.path(), PR, "parent-b", "generation-b").expect("reregister B");
+
         poll_once(dir.path(), &config, "MERGED", &send);
 
         assert_eq!(messages.borrow().len(), 1);
@@ -372,6 +376,7 @@ mod tests {
     #[test]
     fn refuses_a_pr_without_a_worker_link() {
         let dir = tempfile::tempdir().expect("temporary directory");
+
         assert!(register(dir.path(), PR, "parent", "generation").is_err());
     }
 }

@@ -258,6 +258,7 @@ mod tests {
         let loaded = load_config(&path, directory.path(), &codex_home);
 
         let error = missing.expect_err("the skill is missing");
+
         assert!(error.contains("code-review"), "{error}");
         assert!(error.contains("review.json"), "{error}");
         assert_eq!(
@@ -341,6 +342,7 @@ mod tests {
             .into_iter()
             .map(|request| request.map_err(|error| error.to_string()))
             .collect::<Vec<_>>();
+
         assert!(taken[0].is_err(), "{taken:?}");
         assert_eq!(taken[1..], [Ok(NowRequest::default()), Ok(one_pr)]);
         assert_eq!(again.len(), 0);
