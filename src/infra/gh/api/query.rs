@@ -31,10 +31,6 @@ const CONTEXT_NODE: &str = "__typename
   ... on StatusContext { context state targetUrl isRequired(pullRequestNumber: $number) }
   ... on CheckRun { name conclusion detailsUrl isRequired(pullRequestNumber: $number) }";
 
-pub(super) const OPEN_QUERY: &str = "query($search: String!) {
-  search(query: $search, type: ISSUE, first: 50) { nodes { ... on PullRequest { number } } }
-}";
-
 pub(super) fn summary_query(prs: &[PrRef], bots: &[ReviewBot]) -> (String, Map<String, Value>) {
     let fields = summary_fields(bots);
     let mut variables = Map::new();

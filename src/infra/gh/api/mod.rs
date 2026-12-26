@@ -296,20 +296,6 @@ impl GitHub for GhApi<'_> {
         let lists = self.read_lists(account, pr, pull)?;
         Ok(pull::detail_of(pull, &lists, bots))
     }
-
-    fn open_pulls(&mut self, account: &str, repo: &str) -> Result<Vec<PrRef>, ReadError> {
-        let search = format!("repo:{repo} is:pr is:open draft:false author:{account}");
-        let variables = Map::from_iter([("search".to_owned(), Value::from(search))]);
-        let data = self.query(account, query::OPEN_QUERY, variables)?;
-        Ok(pull::nodes_of(data.get("search"))
-            .iter()
-            .filter_map(|node| node.get("number")?.as_u64())
-            .map(|number| PrRef {
-                repo: repo.to_owned(),
-                number,
-            })
-            .collect())
-    }
 }
 
 fn data_of(ran: Result<CommandOutput, CommandError>) -> Result<Object, ReadError> {
@@ -877,7 +863,7 @@ mod tests {
                 Box::new(Instant::now),
             );
 
-            let failed = api.open_pulls("owner", "org/pay");
+            let failed = api.summaries("owner", &[pay()], &[]);
 
             let error = failed.expect_err("failed");
             assert_eq!(
@@ -886,22 +872,6 @@ mod tests {
                 "case: {name}"
             );
         }
-    }
-
-    #[test]
-    fn open_prs_are_searched_by_the_account_in_the_repository() {
-        let recorder = Recorder::new();
-        let mut api = recorder.api(|_| {
-            answer(&json!({ "data": { "search": { "nodes": [{ "number": 7 }, {}, { "number": 9 }] } } }))
-        });
-
-        let open = api.open_pulls("owner", "org/pay").expect("search the PRs");
-
-        assert_eq!(open.iter().map(|pr| pr.number).collect::<Vec<_>>(), [7, 9]);
-        assert_eq!(
-            recorder.posts.borrow()[0].variables,
-            json!({ "search": "repo:org/pay is:pr is:open draft:false author:owner" })
-        );
     }
 
     impl Recorder {

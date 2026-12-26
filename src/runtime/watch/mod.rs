@@ -189,14 +189,7 @@ pub(crate) fn run(mode: Mode, env: Env<'_>) -> Result<Option<String>, Failure> {
     match mode {
         Mode::MergeWatch { pr, generation } => {
             let caller = caller_id(env)?;
-            let named = pr::github_pr(&pr)
-                .ok_or_else(|| Failure::Refused("a GitHub PR URL is required".to_owned()))?;
-            let config = watch_record::load_config(&paths.config).map_err(Failure::Config)?;
-            if config.account_for(&named.pr.repo).is_none() {
-                return Err(Failure::Refused(
-                    "the repository is not configured for watch".to_owned(),
-                ));
-            }
+            watch_record::load_config(&paths.config).map_err(Failure::Config)?;
             merge_notice::register(&paths.state, &pr, &caller, &generation).map(Some)
         }
         Mode::MergeUnwatch { pr, generation } => {
@@ -207,9 +200,8 @@ pub(crate) fn run(mode: Mode, env: Env<'_>) -> Result<Option<String>, Failure> {
         Mode::Status { json: true } => json(&status(&paths.state)?),
         Mode::Status { json: false } => {
             agent::print_loaded(agent::WATCH);
-            let config = watch_record::load_config(&paths.config);
-            let mut text = status_text(&status(&paths.state)?, config.as_ref().ok());
-            if let Err(error) = config {
+            let mut text = status_text(&status(&paths.state)?);
+            if let Err(error) = watch_record::load_config(&paths.config) {
                 text = format!("{text}\nwatch configuration could not be checked: {error}");
             }
             Ok(Some(text))
@@ -217,18 +209,14 @@ pub(crate) fn run(mode: Mode, env: Env<'_>) -> Result<Option<String>, Failure> {
         Mode::Sender => json(&register_sender(env, &paths.state, now)?),
         Mode::Link { pr, take_over } => {
             let mut linked = link(env, &paths.state, &pr, take_over, now)?;
-            let config_warning = match watch_record::load_config(&paths.config) {
-                Ok(config) => pr::github_pr(&linked.watched)
-                    .filter(|named| config.account_for(&named.pr.repo).is_none())
-                    .map(|_| "linked, but repository is not configured for watch".to_owned()),
-                Err(error) => Some(format!(
-                    "linked, but watch configuration could not be checked: {error}"
-                )),
-            };
-            linked.warning = match (linked.warning, config_warning) {
-                (Some(sender), Some(config)) => Some(format!("{sender}; {config}")),
-                (sender, config) => sender.or(config),
-            };
+            if let Err(error) = watch_record::load_config(&paths.config) {
+                let warning =
+                    format!("linked, but watch configuration could not be checked: {error}");
+                linked.warning = Some(match linked.warning {
+                    Some(sender) => format!("{sender}; {warning}"),
+                    None => warning,
+                });
+            }
             json(&linked)
         }
         Mode::DryRun(urls) => {
@@ -596,52 +584,34 @@ fn status(root: &Path) -> Result<StatusOutput, Failure> {
     })
 }
 
-fn status_text(status: &StatusOutput, config: Option<&WatchConfig>) -> String {
+fn status_text(status: &StatusOutput) -> String {
     let mut lines = status
         .prs
         .iter()
-        .map(|pr| {
-            let url = match pr {
-                PrStatus::Unreadable { pr, .. } => pr,
-                PrStatus::Read(read) => &read.pr,
-            };
-            let unconfigured = config.is_some_and(|config| {
-                pr::github_pr(url).is_some_and(|named| config.account_for(&named.pr.repo).is_none())
-            });
-            let line = match pr {
-                PrStatus::Unreadable {
-                    pr, status, reason, ..
-                } => format!("{pr} {status} ({reason}) pending=0"),
-                PrStatus::Read(read) => {
-                    let reason = match read.reason.as_deref() {
-                        Some("repository is not configured") if unconfigured => String::new(),
-                        Some("repository is not configured") => {
-                            " (last check: repository is not configured)".to_owned()
-                        }
-                        Some(reason) => format!(" ({reason})"),
-                        None => String::new(),
-                    };
-                    let awaiting = if read.awaiting_answer {
-                        " awaiting answer"
-                    } else {
-                        ""
-                    };
-                    let undelivered = read
-                        .undelivered_since
-                        .as_ref()
-                        .map_or_else(String::new, |since| format!(" undelivered since {since}"));
-                    format!(
-                        "{} {}{reason} pending={}{awaiting}{undelivered}",
-                        read.pr,
-                        read.status.name(),
-                        read.pending
-                    )
-                }
-            };
-            if unconfigured {
-                format!("{line} [linked, but repository is not configured for watch]")
-            } else {
-                line
+        .map(|pr| match pr {
+            PrStatus::Unreadable {
+                pr, status, reason, ..
+            } => format!("{pr} {status} ({reason}) pending=0"),
+            PrStatus::Read(read) => {
+                let reason = read
+                    .reason
+                    .as_ref()
+                    .map_or_else(String::new, |reason| format!(" ({reason})"));
+                let awaiting = if read.awaiting_answer {
+                    " awaiting answer"
+                } else {
+                    ""
+                };
+                let undelivered = read
+                    .undelivered_since
+                    .as_ref()
+                    .map_or_else(String::new, |since| format!(" undelivered since {since}"));
+                format!(
+                    "{} {}{reason} pending={}{awaiting}{undelivered}",
+                    read.pr,
+                    read.status.name(),
+                    read.pending
+                )
             }
         })
         .collect::<Vec<_>>();
@@ -660,30 +630,26 @@ fn dry_run(
     urls: &[String],
 ) -> Result<DryRunOutput, Failure> {
     let config = watch_record::load_config(&paths.config).map_err(Failure::Config)?;
-    let links = watch_record::list_links(&paths.state, &HashSet::new()).map_err(Failure::State)?;
-    let targets = dry_run_targets(github, &config, urls, &links)?;
-
+    let targets = dry_run_targets(&paths.state, urls)?;
     let mut reports = Vec::with_capacity(targets.len());
-    for target in targets {
-        let account = config.account_for(&target.repo).ok_or_else(|| {
-            Failure::Refused(format!(
-                "{} is not in the repositories of the watch config",
-                target.repo
-            ))
-        })?;
-        let link = links.iter().find(|link| link.pr.is_same(&target));
-        let state = match link {
-            Some(link) => {
-                watch_record::load_watch_state(&paths.state, &link.pr).map_err(Failure::State)?
-            }
-            None => WatchState::default(),
+    for (pr, linked_at) in targets {
+        let state = if linked_at.is_some() {
+            watch_record::load_watch_state(&paths.state, &pr).map_err(Failure::State)?
+        } else {
+            WatchState::default()
         };
+        if urls.is_empty() && state.status.is_over() {
+            continue;
+        }
         let detail = github
-            .detail(account, &target, &config.review_bots)
+            .detail(&config.account, &pr, &config.review_bots)
             .map_err(Failure::Github)?;
-        // A PR no chat has linked has no state, so its first read takes everything as seen and no link time is compared.
-        let linked_at = link.map_or(Timestamp::UNIX_EPOCH, |link| link.linked_at);
-        reports.push(report_of(&detail, &state, linked_at, account, &config));
+        reports.push(report_of(
+            &detail,
+            &state,
+            linked_at.unwrap_or(Timestamp::UNIX_EPOCH),
+            &config,
+        ));
     }
     Ok(DryRunOutput {
         dry_run: true,
@@ -692,61 +658,43 @@ fn dry_run(
 }
 
 fn dry_run_targets(
-    github: &mut dyn GitHub,
-    config: &WatchConfig,
+    root: &Path,
     urls: &[String],
-    links: &[PrLink],
-) -> Result<Vec<PrRef>, Failure> {
-    if !urls.is_empty() {
-        return urls
-            .iter()
-            .map(|url| {
-                pr::github_pr(url).map(|named| named.pr).ok_or_else(|| {
-                    Failure::Refused("--pr must be a GitHub pull request URL".to_owned())
-                })
-            })
-            .collect();
+) -> Result<Vec<(PrRef, Option<Timestamp>)>, Failure> {
+    if urls.is_empty() {
+        let links = watch_record::list_links(root, &HashSet::new()).map_err(Failure::State)?;
+        return Ok(links
+            .into_iter()
+            .map(|link| (link.pr, Some(link.linked_at)))
+            .collect());
     }
 
-    let mut targets = Vec::new();
-    for (repo, repository) in &config.repositories {
-        if repo.ends_with("/*") {
-            continue;
-        }
-        targets.extend(
-            github
-                .open_pulls(&repository.account, repo)
-                .map_err(Failure::Github)?,
-        );
-    }
-    for link in links {
-        let repo = link.pr.repo.to_lowercase();
-        let Some((owner, _)) = repo.split_once('/') else {
-            continue;
-        };
-        if config.repositories.contains_key(&format!("{owner}/*"))
-            && !targets.iter().any(|target| target.is_same(&link.pr))
-        {
-            targets.push(link.pr.clone());
-        }
-    }
-    Ok(targets)
+    urls.iter()
+        .map(|url| {
+            let named = pr::github_pr(url).ok_or_else(|| {
+                Failure::Refused("--pr must be a GitHub pull request URL".to_owned())
+            })?;
+            let link = watch_record::load_link(root, &named.pr)
+                .map_err(Failure::State)?
+                .filter(|link| link.pr.is_same(&named.pr));
+            Ok((named.pr, link.map(|link| link.linked_at)))
+        })
+        .collect()
 }
 
 fn report_of(
     detail: &PrDetail,
     state: &WatchState,
     linked_at: Timestamp,
-    account: &str,
     config: &WatchConfig,
 ) -> Report {
     let verdicts = classify::classify(
         &detail.comments,
-        account,
+        &config.account,
         &config.ignore,
         &config.review_bots,
     );
-    let found = events::next_events(detail, state, linked_at, account, config);
+    let found = events::next_events(detail, state, linked_at, config);
 
     let mut notified = Vec::new();
     let mut ignored = Vec::new();
@@ -900,34 +848,31 @@ mod tests {
         use super::*;
 
         #[test]
-        fn owner_patterns_preview_linked_prs_without_enumerating_the_organization() {
+        fn default_preview_skips_ended_links_but_an_explicit_url_still_works() {
             let records = Records::new();
-            fs::write(
-                &records.paths.config,
-                json!({"repositories": {
-                    "org/*": {"account": "owner"},
-                    "org/pay": {"account": "owner"}
-                }})
-                .to_string(),
-            )
-            .expect("write the config");
-            watch_record::record_link(&records.paths.state, &link_of(7, "worker"))
-                .expect("record link");
-            watch_record::record_link(&records.paths.state, &link_of(8, "worker"))
-                .expect("record link");
+            let root = &records.paths.state;
+            for number in [7, 8] {
+                watch_record::record_link(root, &link_of(number, "worker")).expect("record link");
+            }
+            let ended = WatchState {
+                status: WatchStatus::Ended,
+                ..WatchState::default()
+            };
+            watch_record::save_watch_state(root, &pay(7), &ended).expect("save ended state");
             let asked = RefCell::new(Vec::new());
 
-            let ran = dry_run(&records.paths, &mut github(&asked), &[]).expect("dry run");
+            dry_run(&records.paths, &mut github(&asked), &[]).expect("preview linked PRs");
 
-            assert_eq!(ran.prs.len(), 2);
-            assert_eq!(
-                *asked.borrow(),
-                ["open owner org/pay", "owner org/pay#7", "owner org/pay#8"]
-            );
+            assert_eq!(*asked.borrow(), ["owner org/pay#8"]);
+
+            dry_run(&records.paths, &mut github(&asked), &[PR.to_owned()])
+                .expect("preview ended PR");
+
+            assert_eq!(*asked.borrow(), ["owner org/pay#8", "owner org/pay#7"]);
         }
 
         #[test]
-        fn verdicts_and_message_are_reported_for_every_open_pr_without_writing_its_state() {
+        fn verdicts_and_message_are_reported_for_a_linked_pr_without_writing_its_state() {
             let records = Records::new();
             watch_record::record_link(&records.paths.state, &link_of(7, "worker"))
                 .expect("record the link");
@@ -944,7 +889,7 @@ mod tests {
 
             let report = serde_json::to_value(ran.expect("dry run")).expect("write the report");
 
-            assert_eq!(*asked.borrow(), ["open owner org/pay", "owner org/pay#7"]);
+            assert_eq!(*asked.borrow(), ["owner org/pay#7"]);
             assert_eq!(
                 watch_record::load_watch_state(&records.paths.state, &pay(7)).expect("load"),
                 read
@@ -1010,28 +955,19 @@ mod tests {
         }
 
         #[test]
-        fn only_the_given_prs_are_read_and_a_repository_outside_the_config_refused() {
+        fn explicit_urls_can_span_owners_and_exclude_other_links() {
             let records = Records::new();
+            watch_record::record_link(&records.paths.state, &link_of(8, "worker"))
+                .expect("record link");
             let asked = RefCell::new(Vec::new());
+            let urls = [
+                format!("{PR}/files"),
+                "https://github.com/another/repo/pull/1".to_owned(),
+            ];
 
-            let given = dry_run(
-                &records.paths,
-                &mut github(&asked),
-                &[format!("{PR}/files")],
-            );
-            let outside = dry_run(
-                &records.paths,
-                &mut github(&asked),
-                &["https://github.com/org/other/pull/1".to_owned()],
-            );
+            dry_run(&records.paths, &mut github(&asked), &urls).expect("preview the given PRs");
 
-            assert!(given.is_ok(), "{:?}", given.err());
-            assert_eq!(*asked.borrow(), ["owner org/pay#7"]);
-            assert!(outside.is_err_and(|failure| {
-                failure
-                    .to_string()
-                    .contains("org/other is not in the repositories")
-            }),);
+            assert_eq!(*asked.borrow(), ["owner org/pay#7", "owner another/repo#1"]);
         }
     }
 
@@ -1161,7 +1097,7 @@ mod tests {
                     vec!["sender: unreadable (bad JSON)"],
                 ),
             ] {
-                let text = status_text(&shown, None);
+                let text = status_text(&shown);
 
                 assert_eq!(text, expected.join("\n"), "case: {name}");
             }
@@ -1502,7 +1438,7 @@ mod tests {
             fs::write(
                 &paths.config,
                 json!({
-                    "repositories": { "Org/Pay": { "account": "owner" } },
+                    "account": "owner",
                     "ignore": [{ "author": "coderabbitai[bot]", "kind": "issue_comment" }],
                 })
                 .to_string(),
@@ -1541,7 +1477,7 @@ mod tests {
                 .borrow_mut()
                 .push(format!("{account} {}#{}", pr.repo, pr.number));
             Ok(PrDetail {
-                url: format!("https://github.com/org/pay/pull/{}", pr.number),
+                url: format!("https://github.com/{}/pull/{}", pr.repo, pr.number),
                 comments: self
                     .detail
                     .comments
@@ -1555,16 +1491,6 @@ mod tests {
                     .collect(),
                 ..self.detail.clone()
             })
-        }
-
-        fn open_pulls(&mut self, account: &str, repo: &str) -> Result<Vec<PrRef>, ReadError> {
-            self.asked
-                .borrow_mut()
-                .push(format!("open {account} {repo}"));
-            Ok(vec![PrRef {
-                repo: repo.to_owned(),
-                number: 7,
-            }])
         }
     }
 

@@ -165,10 +165,8 @@ pub(super) fn poll(
         let Some(named) = pr::github_pr(&entry.pr) else {
             continue;
         };
-        let Some(account) = config.account_for(&named.pr.repo) else {
-            continue;
-        };
-        let Ok(summaries) = github.summaries(account, &[named.pr], &config.review_bots) else {
+        let Ok(summaries) = github.summaries(&config.account, &[named.pr], &config.review_bots)
+        else {
             continue;
         };
         if summaries
@@ -260,9 +258,6 @@ mod tests {
         fn detail(&mut self, _: &str, _: &PrRef, _: &[ReviewBot]) -> Result<PrDetail, ReadError> {
             unreachable!()
         }
-        fn open_pulls(&mut self, _: &str, _: &str) -> Result<Vec<PrRef>, ReadError> {
-            unreachable!()
-        }
     }
     struct Quiet;
     impl Log for Quiet {
@@ -283,7 +278,7 @@ mod tests {
         )
         .expect("link");
         let path = dir.path().join("config.json");
-        fs::write(&path, r#"{"repositories":{"org/pay":{"account":"owner"}}}"#).expect("config");
+        fs::write(&path, r#"{"account":"owner"}"#).expect("config");
         let config = watch_record::load_config(&path).expect("read config");
         (dir, config)
     }

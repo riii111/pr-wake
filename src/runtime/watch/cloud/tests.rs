@@ -72,13 +72,11 @@ fn only_a_successful_direct_create_counts() {
 fn interrupted_scan_replays_without_overwriting_a_handoff() {
     let temp = tempdir().expect("tempdir");
     let root = temp.path();
-    let cfg = serde_json::from_value(json!({"repositories":{"demo/repo":{"account":"owner"}}}))
-        .expect("config");
 
     let page = json!({"thread":{"id":WORKER,"hostId":"durable"},"page":{"hasMore":true,"nextCursor":"prev"},
       "turns":[{"id":"t1","status":"completed","startedAt":1_451_606_400.5,"items":[],"nextItemCursor":"items"}]});
     let mut outside = command("gh pr create");
-    let other = "https://github.com/demo/other/pull/4";
+    let other = "https://github.com/another/other/pull/4";
     outside["output"]["text"] = json!(other);
     let item = json!({"threadId":WORKER,"turnId":"t1","items":[command("gh pr create"), outside],"nextItemCursor":null});
     let end =
@@ -96,7 +94,7 @@ fn interrupted_scan_replays_without_overwriting_a_handoff() {
         }
     };
 
-    let interrupted = scan(root, WORKER, &cfg, read);
+    let interrupted = scan(root, WORKER, read);
     let other = pr::github_pr(other).expect("PR").pr;
     let key = pr::github_pr(URL).expect("PR").pr;
     let mut link = watch_record::load_link(root, &key)
@@ -105,7 +103,10 @@ fn interrupted_scan_replays_without_overwriting_a_handoff() {
     let checkpoint = root.join(format!("cloud-{WORKER}.json"));
 
     assert_eq!(interrupted, Err("offline"));
-    assert_eq!(watch_record::load_link(root, &other).expect("read"), None);
+    let other_link = watch_record::load_link(root, &other)
+        .expect("read")
+        .expect("linked other PR");
+    assert_eq!(other_link.worker, link.worker);
     assert_eq!(link.worker, format!("cloud:{WORKER}"));
     assert_eq!(link.linked_at.as_second(), 1_451_606_400);
     assert!(!checkpoint.exists());
@@ -113,7 +114,7 @@ fn interrupted_scan_replays_without_overwriting_a_handoff() {
     link.worker = "new-owner".to_owned();
     watch_record::record_link(root, &link).expect("handoff");
 
-    scan(root, WORKER, &cfg, |args| {
+    scan(root, WORKER, |args| {
         if args.contains_key("cursor") {
             Ok(end.clone())
         } else {
@@ -129,7 +130,7 @@ fn interrupted_scan_replays_without_overwriting_a_handoff() {
 
     let mut reads = 0;
 
-    scan(root, WORKER, &cfg, |_| {
+    scan(root, WORKER, |_| {
         reads += 1;
         Ok(page.clone())
     })

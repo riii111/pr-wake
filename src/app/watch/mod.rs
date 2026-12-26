@@ -20,13 +20,6 @@ use self::{
 use crate::app::time;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Opened<'config> {
-    pub(crate) handed_over: Option<HandedOver>,
-    // `None` leaves the PR unread this cycle.
-    pub(crate) account: Option<&'config str>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HandedOver {
     pub(crate) from: String,
     pub(crate) to: String,
@@ -118,30 +111,7 @@ const ANSWER_WAIT: SignedDuration = SignedDuration::from_hours(24);
 
 const OPEN: &str = "OPEN";
 
-pub(crate) fn open<'config>(
-    state: &mut WatchState,
-    worker: &str,
-    repo: &str,
-    config: &'config WatchConfig,
-) -> Opened<'config> {
-    let handed_over = hand_over(state, worker);
-    if state.status.is_finished() {
-        return Opened {
-            handed_over,
-            account: None,
-        };
-    }
-    let account = config.account_for(repo);
-    if account.is_none() {
-        state.reason = Some("repository is not configured".to_owned());
-    }
-    Opened {
-        handed_over,
-        account,
-    }
-}
-
-fn hand_over(state: &mut WatchState, worker: &str) -> Option<HandedOver> {
+pub(crate) fn hand_over(state: &mut WatchState, worker: &str) -> Option<HandedOver> {
     if state.worker.as_deref() == Some(worker) {
         return None;
     }
@@ -203,6 +173,9 @@ pub(crate) fn observe(
         return Observed::Ended;
     }
 
+    if !awaits_delivery(state) {
+        state.reason = None;
+    }
     if summary.is_draft {
         let paused = state.status != WatchStatus::Draft;
         state.status = WatchStatus::Draft;
@@ -233,10 +206,9 @@ pub(crate) fn take_in<'state>(
     summary: &PrSummary,
     detail: &PrDetail,
     linked_at: Timestamp,
-    owner: &str,
     config: &WatchConfig,
 ) -> &'state [WatchEvent] {
-    let found = events::next_events(detail, state, linked_at, owner, config);
+    let found = events::next_events(detail, state, linked_at, config);
     // Stored only after a full read, so a failed read leaves the summary for the next cycle to read again.
     state.summary = Some(summary.clone());
     state.seen = found.seen;
@@ -529,10 +501,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::app::watch::{
-        config::Repository,
-        pr::{ItemKind, PrComment},
-    };
+    use crate::app::watch::pr::{ItemKind, PrComment};
 
     const PR: &str = "https://github.com/org/pay/pull/7";
     const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -555,10 +524,9 @@ mod tests {
                 ..state.clone()
             };
 
-            let config = config();
-            let opened = open(&mut state, "w1", "org/pay", &config);
+            let handed = hand_over(&mut state, "w1");
 
-            assert_eq!(opened.handed_over, None);
+            assert_eq!(handed, None);
             assert_eq!(state, expected);
         }
 
@@ -578,12 +546,11 @@ mod tests {
                 lost_since: Some(at(NOON)),
                 ..WatchState::default()
             };
-            let config = config();
 
-            let opened = open(&mut state, "new", "org/pay", &config);
+            let handed = hand_over(&mut state, "new");
 
             assert_eq!(
-                opened.handed_over,
+                handed,
                 Some(HandedOver {
                     from: "old".to_owned(),
                     to: "new".to_owned(),
@@ -620,11 +587,10 @@ mod tests {
                 worker: Some("old".to_owned()),
                 ..WatchState::default()
             };
-            let config = config();
 
-            let opened = open(&mut state, "new", "org/pay", &config);
+            let handed = hand_over(&mut state, "new");
 
-            assert_eq!(opened.account, Some("owner"));
+            assert!(handed.is_some());
             assert_eq!((state.status, state.reason), (WatchStatus::Watching, None));
         }
 
@@ -636,42 +602,13 @@ mod tests {
                 delivered: Some(delivered(vec![finding(1)])),
                 ..WatchState::default()
             };
-            let config = config();
 
-            let opened = open(&mut state, "new", "org/pay", &config);
+            let handed = hand_over(&mut state, "new");
 
-            assert_eq!(
-                opened,
-                Opened {
-                    handed_over: None,
-                    account: None,
-                }
-            );
+            assert_eq!(handed, None);
             assert_eq!(state.worker.as_deref(), Some("new"));
             assert_eq!(state.pending, []);
             assert!(state.delivered.is_some());
-        }
-    }
-
-    mod opening {
-        use super::*;
-
-        #[rstest]
-        #[case::ended(WatchStatus::Ended)]
-        #[case::stopped(WatchStatus::Stopped)]
-        #[case::halted(WatchStatus::Halted)]
-        fn finished_watch_is_left_unread(#[case] status: WatchStatus) {
-            let mut state = WatchState {
-                status,
-                worker: Some("w1".to_owned()),
-                ..WatchState::default()
-            };
-            let config = config();
-
-            let opened = open(&mut state, "w1", "org/pay", &config);
-
-            assert_eq!(opened.account, None);
-            assert_eq!(state.reason, None);
         }
     }
 
@@ -830,29 +767,15 @@ mod tests {
                 comment(2, "2026-10-23T11:00:00Z"),
             ]);
 
-            let queued_first = take_in(
-                &mut state,
-                &summary(),
-                &first,
-                at(LINKED_AT),
-                "owner",
-                &config(),
-            )
-            .len();
-            let queued_later = take_in(
-                &mut state,
-                &summary(),
-                &later,
-                at(LINKED_AT),
-                "owner",
-                &config(),
-            )
-            .iter()
-            .map(|event| match event {
-                WatchEvent::Finding { finding } => finding.id.clone(),
-                other => format!("{other:?}"),
-            })
-            .collect::<Vec<_>>();
+            let queued_first =
+                take_in(&mut state, &summary(), &first, at(LINKED_AT), &config()).len();
+            let queued_later = take_in(&mut state, &summary(), &later, at(LINKED_AT), &config())
+                .iter()
+                .map(|event| match event {
+                    WatchEvent::Finding { finding } => finding.id.clone(),
+                    other => format!("{other:?}"),
+                })
+                .collect::<Vec<_>>();
 
             assert_eq!(queued_first, 0);
             assert_eq!(queued_later, ["inline:2"]);
@@ -911,6 +834,7 @@ mod tests {
             let mut state = pending_state();
 
             let first = hold_for_sender(&mut state, "no chat is registered");
+            observe(&mut state, Some(&summary()), at(NOON));
             let again = hold_for_sender(&mut state, "no chat is registered");
 
             assert_eq!((first, again), (true, false));
@@ -1506,12 +1430,7 @@ mod tests {
 
     fn config() -> WatchConfig {
         WatchConfig {
-            repositories: BTreeMap::from([(
-                "org/pay".to_owned(),
-                Repository {
-                    account: "owner".to_owned(),
-                },
-            )]),
+            account: "owner".to_owned(),
             review_bots: vec![reviewers::coderabbit()],
             ignore: Vec::new(),
             poll_interval_seconds: 60,

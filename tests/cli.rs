@@ -121,62 +121,18 @@ fn merge_subscription_is_separate_from_the_workers_link_and_owned_by_the_calling
 }
 
 #[test]
-fn unconfigured_repository_is_linked_with_both_applicable_warnings() {
+fn one_account_can_link_prs_across_owners() {
     let home = Home::new();
-    home.write_config(&json!({ "repositories": {} }));
-
-    let without_sender = home.watch(&["link", PR_9], &[]).json();
-    home.watch(&["sender"], &[("CODEX_THREAD_ID", "sender-chat")]);
-    let linked = home.watch(&["link", PR_9], &[]).json();
-    let status = home.watch(&["status"], &[]);
-    let json_status = home.watch(&["status", "--json"], &[]).json();
-    let warning = without_sender["warning"].as_str().expect("warning");
-
-    assert!(warning.contains("no chat is registered to send from"));
-    assert!(warning.contains("repository is not configured for watch"));
-    assert_eq!(
-        linked,
-        json!({
-            "threadId": "caller", "watched": PR_9,
-            "warning": "linked, but repository is not configured for watch"
-        })
-    );
-    assert!(
-        status
-            .stdout
-            .contains("linked, but repository is not configured for watch")
-    );
-    assert_eq!(json_status["prs"][0]["status"], "watching");
-    assert_eq!(json_status["prs"][0]["reason"], Value::Null);
-
-    home.write_pr_state(&pr_state(&[(
-        "reason",
-        json!("repository is not configured"),
-    )]));
-    let status = home.watch(&["status"], &[]).stdout;
-
-    assert_eq!(status.matches("repository is not configured").count(), 1);
-
-    home.write_config(&json!({ "repositories": { "ORG/PAY": { "account": "owner" } } }));
-    let linked = home.watch(&["link", PR_9], &[]).json();
-    let status = home.watch(&["status"], &[]).stdout;
-
-    assert_eq!(linked, json!({ "threadId": "caller", "watched": PR_9 }));
-    assert!(status.contains("last check: repository is not configured"));
-    assert!(!status.contains("not configured for watch"));
-}
-
-#[test]
-fn owner_pattern_enables_link_without_a_repository_warning() {
-    let home = Home::new();
-    home.write_config(&json!({"repositories": {"ORG/*": {"account": "owner"}}}));
     home.watch(&["sender"], &[("CODEX_THREAD_ID", "sender-chat")]);
 
-    let linked = home.watch(&["link", PR_9], &[]).json();
-    let status = home.watch(&["status"], &[]).stdout;
+    for url in [PR_9, "https://github.com/another/repo/pull/1"] {
+        let linked = home.watch(&["link", url], &[]).json();
 
-    assert_eq!(linked, json!({"threadId": "caller", "watched": PR_9}));
-    assert!(!status.contains("not configured for watch"));
+        assert_eq!(linked, json!({"threadId": "caller", "watched": url}));
+    }
+    let status = home.watch(&["status", "--json"], &[]).json();
+
+    assert_eq!(status["prs"].as_array().expect("links").len(), 2);
 }
 
 #[test]
@@ -346,7 +302,7 @@ impl Home {
         let home = Self {
             root: tempfile::tempdir().expect("create a directory"),
         };
-        home.write_config(&json!({ "repositories": { "org/pay": { "account": "owner" } } }));
+        home.write_config(&json!({ "account": "owner" }));
         home
     }
 

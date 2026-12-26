@@ -346,8 +346,7 @@ mod tests {
         let root = tempfile::tempdir().expect("create a directory");
         let path = root.path().join("pr-watch.json");
         let missing = load_config(&path);
-        fs::write(&path, r#"{"repositories":{"Org/Pay":{"account":"owner"}}}"#)
-            .expect("write the config");
+        fs::write(&path, r#"{"account":"owner"}"#).expect("write the config");
 
         let config = load_config(&path).expect("load the config");
 
@@ -363,7 +362,7 @@ mod tests {
             ),
             "{missing:?}"
         );
-        assert_eq!(config.account_for("org/pay"), Some("owner"));
+        assert_eq!(config.account, "owner");
     }
 
     #[test]
@@ -371,7 +370,7 @@ mod tests {
         let root = tempfile::tempdir().expect("create a directory");
         let path = root.path().join("pr-watch.json");
         let bots = root.path().join("review-bots.json");
-        fs::write(&path, r#"{"repositories":{},"reviewBots":["claude"]}"#).expect("write config");
+        fs::write(&path, r#"{"account":"owner","reviewBots":["claude"]}"#).expect("write config");
         let logins = || {
             load_config(&path)
                 .expect("load config")
@@ -410,7 +409,7 @@ mod tests {
     ) {
         let root = tempfile::tempdir().expect("create a directory");
         let path = root.path().join("pr-watch.json");
-        fs::write(&path, r#"{"repositories":{}}"#).expect("write config");
+        fs::write(&path, r#"{"account":"owner"}"#).expect("write config");
         let bots = root.path().join("review-bots.json");
         fs::write(&bots, list).expect("write bots");
 
