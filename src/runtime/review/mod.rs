@@ -397,12 +397,6 @@ pub(crate) fn link(
         ));
     }
     let thread = caller?;
-    if worker::is_t3_worker(&thread) {
-        return Err(
-            "pr-wake review link is for the Codex App chat the review opened, not a T3 Code thread"
-                .to_owned(),
-        );
-    }
     review_record::record_chat(
         &env.paths,
         &ReviewChat {
@@ -1339,14 +1333,12 @@ mod tests {
     }
 
     #[rstest::rstest]
-    #[case::other_t3("tanaka", Ok("t3:thread"), Some("not a T3 Code thread"))]
     #[case::other_no_chat(
         "tanaka",
         Err("CODEX_THREAD_ID is not set"),
         Some("CODEX_THREAD_ID is not set")
     )]
     #[case::own_login_case("ME", Ok("review-chat"), None)]
-    #[case::own_t3("me", Ok("t3:thread"), None)]
     #[case::own_no_chat("me", Err("CODEX_THREAD_ID is not set"), None)]
     fn link_skips_own_pr_before_validating_the_chat(
         #[case] author: &str,

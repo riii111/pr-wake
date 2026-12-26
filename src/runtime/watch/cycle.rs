@@ -486,11 +486,7 @@ mod tests {
                 state::{BotStatus, WatchStatus, bot_key},
             },
         },
-        infra::{
-            harnexus::{CallApp, CodexWorkers},
-            t3::{T3Ran, T3Workers},
-        },
-        runtime::watch::AppWorkers,
+        infra::harnexus::{CallApp, CodexWorkers},
     };
 
     const PR: &str = "https://github.com/org/pay/pull/7";
@@ -513,9 +509,6 @@ mod tests {
         now: Timestamp,
         codex_read: Option<Value>,
         codex_item_pages: BTreeMap<&'static str, Value>,
-        // A worker in T3 Code as t3 thread show prints it.
-        t3_thread: Value,
-        t3_messages: Vec<Value>,
     }
 
     #[derive(Default)]
@@ -523,7 +516,6 @@ mod tests {
         summaries: usize,
         details: usize,
         sent: Vec<SentCall>,
-        t3: Vec<(Vec<String>, String)>,
     }
 
     #[derive(Debug, Clone)]
@@ -555,53 +547,25 @@ mod tests {
         Again,
     }
 
-    mod t3_worker {
+    mod sending {
         use super::*;
 
         #[test]
-        fn idle_worker_is_sent_through_t3_code_without_a_sender_and_its_reply_taken_as_the_answer()
-        {
-            let fixture = Fixture::new(json!({}), Read::Again, "t3:mcp:w1");
-            fixture.update(|world| {
-                world.sender = None;
-                world.comments = vec![comment()];
-                world.t3_thread = t3_thread(json!({ "status": "running", "activeRunId": "r0" }));
-            });
+        fn existing_t3_link_never_falls_back_to_codex() {
+            let fixture = Fixture::new(json!({}), Read::Again, "t3:worker");
+            fixture.update(|world| world.comments = vec![comment()]);
 
             fixture.cycle();
-            let waited = fixture.calls.borrow().t3.len();
 
-            fixture.update(|world| {
-                world.t3_thread = t3_thread(json!({ "latestRunId": "r0" }));
-            });
-            fixture.later(1);
-            fixture.cycle();
-            let (arguments, input) = fixture.calls.borrow().t3[0].clone();
-
-            fixture.update(|world| {
-                world.t3_messages = vec![
-                    json!({ "role": "user", "runId": "r1", "text": input }),
-                    json!({ "role": "assistant", "runId": "r1", "text": format!("{PR}#discussion_r1 を直してpushした") }),
-                ];
-                world.t3_thread = t3_thread(json!({ "latestRunId": "r1" }));
-            });
-            fixture.later(1);
-            fixture.cycle();
-
-            assert_eq!(waited, 0);
-            assert!(fixture.calls.borrow().sent.is_empty());
-            assert_eq!(fixture.calls.borrow().t3.len(), 1);
-            assert_eq!(arguments, ["thread", "send", "mcp:w1", "-", "--json"]);
-            assert!(input.contains(PR), "{input}");
-            let after = fixture.state();
-            assert_eq!(after.status, WatchStatus::Watching);
-            assert_eq!(after.pending, []);
-            assert_eq!(after.delivered, None);
+            assert!(fixture.sent().is_empty());
+            assert!(fixture.state().pending.iter().any(|event| {
+                matches!(event, WatchEvent::Finding { finding } if finding.id == "inline:1")
+            }));
+            assert_eq!(
+                fixture.state().reason.as_deref(),
+                Some("T3 threads are unsupported")
+            );
         }
-    }
-
-    mod sending {
-        use super::*;
 
         #[test]
         fn bot_finding_uses_current_human_approval_when_sent() {
@@ -1214,8 +1178,6 @@ mod tests {
                     now: at(NOON),
                     codex_read: None,
                     codex_item_pages: BTreeMap::new(),
-                    t3_thread: t3_thread(json!({})),
-                    t3_messages: Vec::new(),
                 }),
                 calls: RefCell::new(Calls::default()),
                 logs: Recorded::default(),
@@ -1320,8 +1282,7 @@ mod tests {
                 .push((subtitle.to_owned(), message.to_owned()));
         }
 
-        // The real workers of both apps, with the app and the t3 CLI answering from the world.
-        fn workers(&self) -> AppWorkers<CodexWorkers<'_>, T3Workers<'_>> {
+        fn workers(&self) -> CodexWorkers<'_> {
             let call: CallApp<'_> = Box::new(|caller, tool, arguments| {
                 self.call_app(
                     caller,
@@ -1329,12 +1290,7 @@ mod tests {
                     &arguments,
                 )
             });
-            AppWorkers {
-                codex: CodexWorkers::new(call, Box::new(|| Ok(self.world.borrow().sender.clone()))),
-                t3: T3Workers::new(Box::new(|arguments, input, _| {
-                    self.run_t3(arguments, input)
-                })),
-            }
+            CodexWorkers::new(call, Box::new(|| Ok(self.world.borrow().sender.clone())))
         }
 
         fn call_app(
@@ -1396,30 +1352,6 @@ mod tests {
                 saved: self.state().status,
             });
             object(json!({ "outcome": self.world.borrow().send_outcome }))
-        }
-
-        fn run_t3(&self, arguments: &[&str], input: &str) -> T3Ran {
-            if arguments.get(1) == Some(&"show") {
-                let world = self.world.borrow();
-                let shown = json!({ "thread": world.t3_thread, "messages": world.t3_messages });
-                return T3Ran::Ran {
-                    code: 0,
-                    stdout: shown.to_string(),
-                    stderr: String::new(),
-                };
-            }
-            self.calls.borrow_mut().t3.push((
-                arguments
-                    .iter()
-                    .map(|argument| (*argument).to_owned())
-                    .collect(),
-                input.to_owned(),
-            ));
-            T3Ran::Ran {
-                code: 0,
-                stdout: "{}".to_owned(),
-                stderr: String::new(),
-            }
         }
 
         fn state(&self) -> WatchState {
@@ -1550,19 +1482,6 @@ mod tests {
             resolved: false,
             approved: false,
         }
-    }
-
-    fn t3_thread(fields: Value) -> Value {
-        let mut thread = json!({
-            "status": "completed",
-            "activeRunId": null,
-            "latestRunId": null,
-            "pendingRequestCount": 0,
-        });
-        if let (Some(thread), Value::Object(fields)) = (thread.as_object_mut(), fields) {
-            thread.extend(fields);
-        }
-        thread
     }
 
     fn pay() -> PrRef {

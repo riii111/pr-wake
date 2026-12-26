@@ -10,6 +10,5 @@ pub(crate) mod launchctl;
 pub(crate) mod record;
 pub(crate) mod review_record;
 pub(crate) mod stop;
-pub(crate) mod t3;
 pub(crate) mod tail;
 pub(crate) mod watch_record;

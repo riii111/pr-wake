@@ -200,25 +200,17 @@ fn link_survives_unreadable_configuration_and_reports_uncertainty() {
 }
 
 #[test]
-fn t3_code_thread_is_linked_as_a_t3_code_worker_which_needs_no_sender() {
+fn t3_does_not_fall_back_to_the_nested_codex_thread() {
     let home = Home::new();
-    let t3 = [("T3CODE_THREAD_ID", "mcp:w1")];
 
-    let linked = home.watch(&["link", PR_9], &t3);
-    let sender = home.watch(&["sender"], &t3);
-    let shown = home.watch(&["status", "--json"], &t3);
+    let result = home.watch(&["link", PR_9], &[("T3CODE_THREAD_ID", "mcp:w1")]);
 
+    assert_eq!(result.code, Some(1));
+    assert!(result.stderr.contains("T3 threads are unsupported"));
     assert_eq!(
-        linked.json(),
-        json!({ "threadId": "t3:mcp:w1", "watched": PR_9 })
+        home.watch(&["status", "--json"], &[]).json()["prs"],
+        json!([])
     );
-    assert_eq!(sender.code, Some(1));
-    assert!(
-        sender.stderr.contains("without a sender"),
-        "{}",
-        sender.stderr
-    );
-    assert_eq!(shown.json()["prs"][0]["worker"], "t3:mcp:w1");
 }
 
 #[test]

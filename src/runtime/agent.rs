@@ -42,11 +42,9 @@ const UNLOAD_WAIT: Duration = Duration::from_secs(10);
 const UNLOAD_CHECK: Duration = Duration::from_millis(100);
 
 // launchd gives an agent none of the installing shell's environment, so install copies these into the plist, sorted by name.
-const PASSED_ON: [(&str, Passed); 6] = [
+const PASSED_ON: [(&str, Passed); 4] = [
     ("HARNEXUS_CALL_SOCKET", Passed::AsSet),
     ("HARNEXUS_STATE_PATH", Passed::AsSet),
-    ("HARNEXUS_T3_BIN", Passed::AsSet),
-    ("T3CODE_HOME", Passed::WhenAbsolute),
     ("XDG_CONFIG_HOME", Passed::WhenAbsolute),
     ("XDG_STATE_HOME", Passed::WhenAbsolute),
 ];
@@ -293,8 +291,6 @@ mod tests {
             let value = match name {
                 "HARNEXUS_CALL_SOCKET" => "on",
                 "HARNEXUS_STATE_PATH" => "/Users/me/harnexus/threads.json",
-                "HARNEXUS_T3_BIN" => "/opt/t3/bin/t3",
-                "T3CODE_HOME" => "/Users/me/.t3",
                 "XDG_CONFIG_HOME" => "/Users/me/cfg",
                 "XDG_STATE_HOME" => "/Users/me/st",
                 _ => return None,
@@ -319,8 +315,6 @@ mod tests {
                 "\t\t<key>LANG</key>\n\t\t<string>en_US.UTF-8</string>\n",
                 "\t\t<key>HARNEXUS_CALL_SOCKET</key>\n\t\t<string>on</string>\n",
                 "\t\t<key>HARNEXUS_STATE_PATH</key>\n\t\t<string>/Users/me/harnexus/threads.json</string>\n",
-                "\t\t<key>HARNEXUS_T3_BIN</key>\n\t\t<string>/opt/t3/bin/t3</string>\n",
-                "\t\t<key>T3CODE_HOME</key>\n\t\t<string>/Users/me/.t3</string>\n",
                 "\t\t<key>XDG_CONFIG_HOME</key>\n\t\t<string>/Users/me/cfg</string>\n",
                 "\t\t<key>XDG_STATE_HOME</key>\n\t\t<string>/Users/me/st</string>\n",
                 "\t</dict>\n",
