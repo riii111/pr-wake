@@ -131,7 +131,7 @@ fn review_done(
     findings: &[WatchEvent],
 ) -> Option<WatchEvent> {
     // A bot added after the first read starts from its reviews as they stand, as the first read does.
-    if !seen.contains(&bot_key(&bot.id)) {
+    if !seen.known.contains(&bot_key(&bot.id)) {
         for key in bot_baseline(detail, bot) {
             seen.insert(&key);
         }
@@ -248,10 +248,6 @@ impl Seen {
             seen.insert(key);
         }
         seen
-    }
-
-    fn contains(&self, key: &str) -> bool {
-        self.known.contains(key)
     }
 
     fn insert(&mut self, key: &str) -> bool {

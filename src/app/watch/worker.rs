@@ -1,22 +1,4 @@
-use jiff::Timestamp;
-
-use super::{SendOutcome, WorkerView, state::Delivered};
-
-pub(crate) trait Workers {
-    // The chat to send from, or why nothing can send to the worker yet.
-    fn sender_of(&mut self, worker: &str) -> Result<String, String>;
-
-    // `None` while the worker cannot be asked, as while its app is closed.
-    fn look(
-        &mut self,
-        sender: &str,
-        worker: &str,
-        awaited: Option<&Delivered>,
-        now: Timestamp,
-    ) -> Option<WorkerView>;
-
-    fn send(&mut self, sender: &str, worker: &str, prompt: &str) -> Sent;
-}
+use super::SendOutcome;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Sent {

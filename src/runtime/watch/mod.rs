@@ -40,7 +40,7 @@ use crate::{
         alerter,
         command::{ExternalCommand, run_tool},
         gh::GhApi,
-        harnexus::{Bridge, CallApp, CallTimeouts, CodexWorkers, call_socket_path},
+        harnexus::{Bridge, CallApp, CallTimeouts, call_socket_path},
         record::{BaseDirectories, RecordError, RecordErrorKind},
         stop::StopRequest,
         watch_record::{self, WatchPaths},
@@ -337,10 +337,6 @@ fn daemon(env: Env<'_>, paths: &WatchPaths) -> Result<(), Failure> {
         }
         bridge.call(caller, tool, arguments)
     };
-    let mut workers = CodexWorkers::new(
-        watched_call(&call, &unsupported, &log),
-        Box::new(|| watch_record::load_sender(&paths.state).map_err(|error| error.to_string())),
-    );
     let mut github = gh_api(&stop);
     let replaced = program
         .as_ref()
@@ -352,7 +348,10 @@ fn daemon(env: Env<'_>, paths: &WatchPaths) -> Result<(), Failure> {
             cycle: CycleDeps {
                 paths,
                 github: &mut github,
-                workers: &mut workers,
+                call: watched_call(&call, &unsupported, &log),
+                registered: &|| {
+                    watch_record::load_sender(&paths.state).map_err(|error| error.to_string())
+                },
                 now: &ZonedDateTime::now,
                 log: &log,
                 notify: &|subtitle, message| {
@@ -876,6 +875,7 @@ impl Display for Failure {
 
 #[cfg(test)]
 mod tests {
+    use crate::infra::harnexus::send_to_thread;
     use std::{cell::Cell, fs};
 
     use jiff::{SignedDuration, tz::TimeZone};
@@ -886,7 +886,6 @@ mod tests {
         pr::PrComment,
         reviewers::ReviewBot,
         state::{PrSummary, WatchEvent},
-        worker::Workers as _,
     };
 
     const PR: &str = "https://github.com/org/pay/pull/7";
@@ -1323,10 +1322,6 @@ mod tests {
         };
         let asked = RefCell::new(Vec::new());
         let mut github = github(&asked);
-        let mut workers = CodexWorkers::new(
-            watched_call(&bridge, &unsupported, &log),
-            Box::new(|| Ok(Some("sender-chat".to_owned()))),
-        );
         let now = || noon();
         let stop = StopRequest::default();
         let mut pauses = 0;
@@ -1336,7 +1331,8 @@ mod tests {
                 cycle: CycleDeps {
                     paths: &records.paths,
                     github: &mut github,
-                    workers: &mut workers,
+                    call: watched_call(&bridge, &unsupported, &log),
+                    registered: &|| Ok(Some("sender-chat".to_owned())),
                     now: &now,
                     log: &log,
                     notify: &|_, _| Ok(()),
@@ -1387,10 +1383,8 @@ mod tests {
             Map::from_iter([("outcome".to_owned(), json!("done"))])
         };
         let mut call = watched_call(&bridge, &unsupported, &log);
-        let mut workers = CodexWorkers::new(call, Box::new(|| Ok(None)));
-        workers.send("sender", "local", "hello");
-        workers.send("sender", "cloud:remote", "hello");
-        call = watched_call(&bridge, &unsupported, &log);
+        send_to_thread(&mut call, "sender", "local", "hello");
+        send_to_thread(&mut call, "sender", "cloud:remote", "hello");
         call("sender", "read_thread", Map::new());
         let calls = calls.borrow();
 

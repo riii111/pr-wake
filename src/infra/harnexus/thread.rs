@@ -8,20 +8,12 @@ use serde_json::{Map, Value};
 use crate::app::watch::{
     Answer, AnswerStatus, SendOutcome, WorkerView,
     state::Delivered,
-    worker::{self, Sent, Workers},
+    worker::{self, Sent},
 };
 
 // A call to the app as one thread, answered with the bridge's outcome.
 pub(crate) type CallApp<'call> =
     Box<dyn FnMut(&str, &str, Map<String, Value>) -> Map<String, Value> + 'call>;
-
-// The chat registered as the sender, read each time so a new registration takes effect.
-pub(crate) type Registered<'read> = Box<dyn FnMut() -> Result<Option<String>, String> + 'read>;
-
-pub(crate) struct CodexWorkers<'app> {
-    call: CallApp<'app>,
-    registered: Registered<'app>,
-}
 
 struct ThreadView {
     active: bool,
@@ -99,160 +91,142 @@ static INPUT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)<input>(.*?)(?:</input>|$)").expect("the input pattern is valid")
 });
 
-impl<'app> CodexWorkers<'app> {
-    #[must_use]
-    pub(crate) fn new(call: CallApp<'app>, registered: Registered<'app>) -> Self {
-        Self { call, registered }
-    }
+fn read_thread(
+    call: &mut CallApp<'_>,
+    caller: &str,
+    thread: &str,
+    sent_at: Option<Timestamp>,
+    now: Timestamp,
+) -> Result<ThreadView, ReadError> {
+    let first = read_page(call, caller, thread, None)?;
+    let mut turns = first.turns;
+    let after = sent_at.map(turns_after);
+    let mut cursor = first.next_cursor;
 
-    fn read_thread(
-        &mut self,
-        caller: &str,
-        thread: &str,
-        sent_at: Option<Timestamp>,
-        now: Timestamp,
-    ) -> Result<ThreadView, ReadError> {
-        let first = self.read_page(caller, thread, None)?;
-        let mut turns = first.turns;
-        let after = sent_at.map(turns_after);
-        let mut cursor = first.next_cursor;
-
-        // Later talk could push the answer off the first page, so older pages are read back to the send time.
-        for _ in 1..MAX_PAGES {
-            let oldest = turns.last().and_then(|turn| turn.started_at);
-            let (Some(after), Some(next), Some(oldest)) = (after, cursor.take(), oldest) else {
-                break;
-            };
-            if oldest < after {
-                break;
-            }
-            let older = self.read_page(caller, thread, Some(&next))?;
-            turns.extend(older.turns);
-            cursor = older.next_cursor;
-        }
-
-        for (index, turn) in turns.iter_mut().enumerate() {
-            let may_answer =
-                after.is_some_and(|after| turn.started_at.is_some_and(|at| at >= after));
-            let may_be_owner = index == 0
-                && !first.active
-                && turn.status != "inProgress"
-                && recently_completed(turn, now);
-            if may_answer || may_be_owner {
-                self.read_older_items(caller, thread, turn)?;
-            }
-        }
-
-        Ok(ThreadView {
-            active: first.active,
-            turns,
-        })
-    }
-
-    fn read_page(
-        &mut self,
-        caller: &str,
-        thread: &str,
-        cursor: Option<&str>,
-    ) -> Result<Page, ReadError> {
-        let read = self.read(caller, thread, ReadPage::Turns(cursor))?;
-        page_of(&read)
-    }
-
-    fn read_older_items(
-        &mut self,
-        caller: &str,
-        thread: &str,
-        turn: &mut Turn,
-    ) -> Result<(), ReadError> {
-        let Some(mut cursor) = turn.next_item_cursor.take() else {
-            return Ok(());
+    // Later talk could push the answer off the first page, so older pages are read back to the send time.
+    for _ in 1..MAX_PAGES {
+        let oldest = turns.last().and_then(|turn| turn.started_at);
+        let (Some(after), Some(next), Some(oldest)) = (after, cursor.take(), oldest) else {
+            break;
         };
-        let id = turn.id.as_deref().ok_or(ReadError::Unknown)?;
-        let mut pages = vec![std::mem::take(&mut turn.items)];
-        for _ in 0..MAX_PAGES {
-            let read = self.read(caller, thread, ReadPage::Items(&cursor))?;
-            let page: ItemPage =
-                serde_json::from_value(Value::Object(read)).map_err(|_| ReadError::Unknown)?;
-            if page.thread_id != thread.strip_prefix(worker::CLOUD_WORKER).unwrap_or(thread)
-                || page.turn_id != id
-            {
-                return Err(ReadError::Unknown);
-            }
-            pages.push(page.items);
-            let Some(next) = page.next_item_cursor else {
-                // Each page is chronological, but the app returns the newest page first.
-                turn.items = pages.into_iter().rev().flatten().collect();
-                return Ok(());
-            };
-            cursor = next;
+        if oldest < after {
+            break;
         }
-
-        // The unread items could contain the notification, so this read cannot justify a resend.
-        Err(ReadError::Unknown)
+        let older = read_page(call, caller, thread, Some(&next))?;
+        turns.extend(older.turns);
+        cursor = older.next_cursor;
     }
 
-    fn read(
-        &mut self,
-        caller: &str,
-        thread: &str,
-        page: ReadPage<'_>,
-    ) -> Result<Map<String, Value>, ReadError> {
-        // A Codex thread shows a delegation only in the call's output, so outputs are read but cut short.
-        let mut arguments = Map::from_iter([
-            ("threadId".to_owned(), Value::from(thread)),
-            ("includeOutputs".to_owned(), Value::from(true)),
-            (
-                "maxOutputCharsPerItem".to_owned(),
-                Value::from(OUTPUT_CHARS),
-            ),
-        ]);
-        match page {
-            ReadPage::Turns(cursor) => {
-                arguments.insert("turnLimit".to_owned(), Value::from(5));
-                if let Some(cursor) = cursor {
-                    arguments.insert("cursor".to_owned(), Value::from(cursor));
-                }
-            }
-            ReadPage::Items(cursor) => {
-                arguments.insert("itemCursor".to_owned(), Value::from(cursor));
-            }
+    for (index, turn) in turns.iter_mut().enumerate() {
+        let may_answer = after.is_some_and(|after| turn.started_at.is_some_and(|at| at >= after));
+        let may_be_owner = index == 0
+            && !first.active
+            && turn.status != "inProgress"
+            && recently_completed(turn, now);
+        if may_answer || may_be_owner {
+            read_older_items(call, caller, thread, turn)?;
         }
-        cloud_target(thread, &mut arguments);
-        let answer = (self.call)(caller, "read_thread", arguments);
-        read_json(&answer)
     }
+
+    Ok(ThreadView {
+        active: first.active,
+        turns,
+    })
 }
 
-impl Workers for CodexWorkers<'_> {
-    fn sender_of(&mut self, worker: &str) -> Result<String, String> {
-        worker::sender_for((self.registered)(), worker)
-    }
+fn read_page(
+    call: &mut CallApp<'_>,
+    caller: &str,
+    thread: &str,
+    cursor: Option<&str>,
+) -> Result<Page, ReadError> {
+    let read = read(call, caller, thread, ReadPage::Turns(cursor))?;
+    page_of(&read)
+}
 
-    fn look(
-        &mut self,
-        sender: &str,
-        worker: &str,
-        awaited: Option<&Delivered>,
-        now: Timestamp,
-    ) -> Option<WorkerView> {
-        let view = match self.read_thread(sender, worker, awaited.map(|sent| sent.at), now) {
-            Ok(view) => view,
-            Err(ReadError::Gone) => return Some(WorkerView::Gone),
-            Err(ReadError::Unknown) => return None,
+fn read_older_items(
+    call: &mut CallApp<'_>,
+    caller: &str,
+    thread: &str,
+    turn: &mut Turn,
+) -> Result<(), ReadError> {
+    let Some(mut cursor) = turn.next_item_cursor.take() else {
+        return Ok(());
+    };
+    let id = turn.id.as_deref().ok_or(ReadError::Unknown)?;
+    let mut pages = vec![std::mem::take(&mut turn.items)];
+    for _ in 0..MAX_PAGES {
+        let read = read(call, caller, thread, ReadPage::Items(&cursor))?;
+        let page: ItemPage =
+            serde_json::from_value(Value::Object(read)).map_err(|_| ReadError::Unknown)?;
+        if page.thread_id != thread.strip_prefix(worker::CLOUD_WORKER).unwrap_or(thread)
+            || page.turn_id != id
+        {
+            return Err(ReadError::Unknown);
+        }
+        pages.push(page.items);
+        let Some(next) = page.next_item_cursor else {
+            // Each page is chronological, but the app returns the newest page first.
+            turn.items = pages.into_iter().rev().flatten().collect();
+            return Ok(());
         };
-        let answer = awaited
-            .and_then(|sent| answer_to(&view.turns, sent))
-            .map(answer_of);
-        Some(WorkerView::Present {
-            busy: is_busy(&view, now),
-            answer,
-        })
+        cursor = next;
     }
 
-    fn send(&mut self, sender: &str, worker: &str, prompt: &str) -> Sent {
-        send_to_thread(&mut self.call, sender, worker, prompt).0
+    // The unread items could contain the notification, so this read cannot justify a resend.
+    Err(ReadError::Unknown)
+}
+
+fn read(
+    call: &mut CallApp<'_>,
+    caller: &str,
+    thread: &str,
+    page: ReadPage<'_>,
+) -> Result<Map<String, Value>, ReadError> {
+    // A Codex thread shows a delegation only in the call's output, so outputs are read but cut short.
+    let mut arguments = Map::from_iter([
+        ("threadId".to_owned(), Value::from(thread)),
+        ("includeOutputs".to_owned(), Value::from(true)),
+        (
+            "maxOutputCharsPerItem".to_owned(),
+            Value::from(OUTPUT_CHARS),
+        ),
+    ]);
+    match page {
+        ReadPage::Turns(cursor) => {
+            arguments.insert("turnLimit".to_owned(), Value::from(5));
+            if let Some(cursor) = cursor {
+                arguments.insert("cursor".to_owned(), Value::from(cursor));
+            }
+        }
+        ReadPage::Items(cursor) => {
+            arguments.insert("itemCursor".to_owned(), Value::from(cursor));
+        }
     }
+    cloud_target(thread, &mut arguments);
+    let answer = call(caller, "read_thread", arguments);
+    read_json(&answer)
+}
+
+pub(crate) fn worker_view(
+    call: &mut CallApp<'_>,
+    sender: &str,
+    worker: &str,
+    awaited: Option<&Delivered>,
+    now: Timestamp,
+) -> Option<WorkerView> {
+    let view = match read_thread(call, sender, worker, awaited.map(|sent| sent.at), now) {
+        Ok(view) => view,
+        Err(ReadError::Gone) => return Some(WorkerView::Gone),
+        Err(ReadError::Unknown) => return None,
+    };
+    let answer = awaited
+        .and_then(|sent| answer_to(&view.turns, sent))
+        .map(answer_of);
+    Some(WorkerView::Present {
+        busy: is_busy(&view, now),
+        answer,
+    })
 }
 
 pub(crate) fn send_to_thread(
@@ -738,9 +712,8 @@ mod tests {
         #[case] expected: SendOutcome,
     ) {
         let answer = object(json!({ "version": 1, "outcome": outcome }));
-        let mut workers = CodexWorkers::new(Box::new(move |_, _, _| answer.clone()), no_sender());
 
-        let sent = workers.send("reviewer", "worker", "hi");
+        let (sent, _) = send_to_thread(|_, _, _| answer, "reviewer", "worker", "hi");
 
         assert_eq!(
             sent,
@@ -751,13 +724,9 @@ mod tests {
         );
     }
 
-    fn look(call: CallApp<'_>, awaited: Option<&Delivered>) -> Option<WorkerView> {
+    fn look(mut call: CallApp<'_>, awaited: Option<&Delivered>) -> Option<WorkerView> {
         let now = Timestamp::from_second(1_000_000).expect("a valid time");
-        CodexWorkers::new(call, no_sender()).look("reviewer", "worker", awaited, now)
-    }
-
-    fn no_sender() -> Registered<'static> {
-        Box::new(|| Ok(None))
+        worker_view(&mut call, "reviewer", "worker", awaited, now)
     }
 
     fn answering(read: Value) -> CallApp<'static> {
