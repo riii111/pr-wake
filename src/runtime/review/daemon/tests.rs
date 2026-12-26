@@ -91,7 +91,8 @@ fn origin_credentials_do_not_reach_failure_outputs() {
             ..Setup::default()
         },
         |daemon, _| {
-            daemon.poll_once().expect("poll before the batch");
+            let mut cache = PrCache::new();
+            daemon.poll_once(&mut cache).expect("poll before the batch");
             daemon.batch_once();
         },
     );
@@ -126,7 +127,8 @@ fn each_request_is_notified_once_and_the_choice_opened() {
     fixture.request("acme/app", 1, &[requested(10, "tanaka")]);
 
     fixture.with_daemon(&Setup::default(), |daemon, stop| {
-        daemon.poll_once().expect("poll");
+        let mut cache = PrCache::new();
+        daemon.poll_once(&mut cache).expect("poll");
         assert_eq!(
             daemon.queued_count(),
             0,
@@ -135,7 +137,7 @@ fn each_request_is_notified_once_and_the_choice_opened() {
 
         notifying(daemon, stop, || {
             fixture.request("acme/app", 12, &[requested(30, "sato")]);
-            daemon.poll_once().expect("poll");
+            daemon.poll_once(&mut cache).expect("poll");
             fixture.wait_status("acme/app#12@30", Status::Launched);
         });
     });
@@ -177,20 +179,21 @@ fn started_chat_runs_the_review_at_the_head_and_takes_the_prs_re_requests() {
     ];
 
     fixture.with_daemon(&Setup::default(), |daemon, stop| {
-        daemon.poll_once().expect("baseline poll");
+        let mut cache = PrCache::new();
+        daemon.poll_once(&mut cache).expect("baseline poll");
         notifying(daemon, stop, || {
             fixture.request("acme/app", 12, &first);
-            daemon.poll_once().expect("poll the request");
+            daemon.poll_once(&mut cache).expect("poll the request");
             fixture.wait_status("acme/app#12@30", Status::Launched);
 
             fixture.set_head(LATER);
             fixture.request("acme/app", 12, &second);
-            daemon.poll_once().expect("poll the re-request");
+            daemon.poll_once(&mut cache).expect("poll the re-request");
             fixture.wait_status("acme/app#12@31", Status::Launched);
 
             fixture.request("acme/app", 12, &third);
             daemon
-                .poll_once()
+                .poll_once(&mut cache)
                 .expect("poll the re-request of the same head");
             fixture.wait_status("acme/app#12@32", Status::Launched);
         });
@@ -231,10 +234,11 @@ fn chat_that_may_have_started_is_reported_without_opening_another() {
     fixture.set_creation(Created::Unknown("unknown: no answer".to_owned()));
 
     fixture.with_daemon(&Setup::default(), |daemon, stop| {
-        daemon.poll_once().expect("baseline poll");
+        let mut cache = PrCache::new();
+        daemon.poll_once(&mut cache).expect("baseline poll");
         notifying(daemon, stop, || {
             fixture.request("acme/app", 12, &[requested(30, "sato")]);
-            daemon.poll_once().expect("poll the request");
+            daemon.poll_once(&mut cache).expect("poll the request");
             fixture.wait_status("acme/app#12@30", Status::Failed);
         });
     });
@@ -274,15 +278,16 @@ fn automatic_send_leaves_an_unanswered_notification_of_another_pr_open() {
             ..Setup::default()
         },
         |daemon, stop| {
-            daemon.poll_once().expect("baseline poll");
+            let mut cache = PrCache::new();
+            daemon.poll_once(&mut cache).expect("baseline poll");
             notifying(daemon, stop, || {
                 fixture.request("acme/app", 12, &[requested(30, "sato")]);
-                daemon.poll_once().expect("poll the request");
+                daemon.poll_once(&mut cache).expect("poll the request");
                 fixture.wait_status("acme/app#12@30", Status::Launched);
                 fixture.link_chat("acme/app", 12, "review-chat");
 
                 fixture.request("acme/app", 1, &[requested(10, "tanaka")]);
-                daemon.poll_once().expect("poll the other PR");
+                daemon.poll_once(&mut cache).expect("poll the other PR");
                 fixture.wait_status("acme/app#1@10", Status::Notifying);
 
                 fixture.request(
@@ -290,7 +295,7 @@ fn automatic_send_leaves_an_unanswered_notification_of_another_pr_open() {
                     12,
                     &[requested(30, "sato"), requested(31, "sato")],
                 );
-                daemon.poll_once().expect("poll the re-request");
+                daemon.poll_once(&mut cache).expect("poll the re-request");
                 fixture.wait_status("acme/app#12@31", Status::Launched);
                 closed.lock().expect("read the closes").clone()
             })
@@ -311,10 +316,11 @@ fn re_request_of_a_linked_pr_without_an_earlier_review_asks_the_owner() {
     fixture.link_chat("acme/app", 12, "review-chat");
 
     fixture.with_daemon(&Setup::default(), |daemon, stop| {
-        daemon.poll_once().expect("baseline poll");
+        let mut cache = PrCache::new();
+        daemon.poll_once(&mut cache).expect("baseline poll");
         notifying(daemon, stop, || {
             fixture.request("acme/app", 12, &[requested(30, "sato")]);
-            daemon.poll_once().expect("poll");
+            daemon.poll_once(&mut cache).expect("poll");
             fixture.wait_status("acme/app#12@30", Status::Launched);
         });
     });
@@ -353,10 +359,11 @@ fn failed_send_to_the_linked_chat_is_reported_without_a_new_chat_or_a_resend() {
         fixture.set_delivery(delivery);
 
         let queued = fixture.with_daemon(&Setup::default(), |daemon, stop| {
-            daemon.poll_once().expect("baseline poll");
+            let mut cache = PrCache::new();
+            daemon.poll_once(&mut cache).expect("baseline poll");
             notifying(daemon, stop, || {
                 fixture.request("acme/app", 12, &[requested(30, "sato")]);
-                daemon.poll_once().expect("poll the request");
+                daemon.poll_once(&mut cache).expect("poll the request");
                 fixture.wait_status("acme/app#12@30", Status::Launched);
                 fixture.link_chat("acme/app", 12, "review-chat");
 
@@ -365,10 +372,10 @@ fn failed_send_to_the_linked_chat_is_reported_without_a_new_chat_or_a_resend() {
                     12,
                     &[requested(30, "sato"), requested(31, "sato")],
                 );
-                daemon.poll_once().expect("poll the re-request");
+                daemon.poll_once(&mut cache).expect("poll the re-request");
                 fixture.wait_status("acme/app#12@31", Status::Failed);
             });
-            daemon.poll_once().expect("poll again");
+            daemon.poll_once(&mut cache).expect("poll again");
             daemon.queued_count()
         });
 
@@ -412,13 +419,14 @@ fn answer_other_than_a_choice_starts_nothing_and_does_not_come_back() {
         fixture.answer(answer);
 
         let queued = fixture.with_daemon(&Setup::default(), |daemon, stop| {
-            daemon.poll_once().expect("baseline poll");
+            let mut cache = PrCache::new();
+            daemon.poll_once(&mut cache).expect("baseline poll");
             notifying(daemon, stop, || {
                 fixture.request("acme/app", 1, &[requested(10, "tanaka")]);
-                daemon.poll_once().expect("poll");
+                daemon.poll_once(&mut cache).expect("poll");
                 fixture.wait_status("acme/app#1@10", expected);
             });
-            daemon.poll_once().expect("poll again");
+            daemon.poll_once(&mut cache).expect("poll again");
             daemon.queued_count()
         });
 
@@ -446,10 +454,11 @@ fn clicked_notification_opens_the_pr_and_asks_again() {
             ..Setup::default()
         },
         |daemon, stop| {
-            daemon.poll_once().expect("baseline poll");
+            let mut cache = PrCache::new();
+            daemon.poll_once(&mut cache).expect("baseline poll");
             notifying(daemon, stop, || {
                 fixture.request("acme/app", 12, &[requested(30, "sato")]);
-                daemon.poll_once().expect("poll");
+                daemon.poll_once(&mut cache).expect("poll");
                 fixture.wait_status("acme/app#12@30", Status::Launched);
             });
         },
@@ -485,10 +494,11 @@ fn choice_is_saved_before_the_pull_it_launches_is_read() {
     });
 
     fixture.with_daemon(&Setup::default(), |daemon, stop| {
-        daemon.poll_once().expect("baseline poll");
+        let mut cache = PrCache::new();
+        daemon.poll_once(&mut cache).expect("baseline poll");
         notifying(daemon, stop, || {
             fixture.request("acme/app", 12, &[requested(30, "sato")]);
-            daemon.poll_once().expect("poll");
+            daemon.poll_once(&mut cache).expect("poll");
             fixture.wait_status("acme/app#12@30", Status::Failed);
         });
     });
@@ -521,10 +531,11 @@ fn failed_notification_is_queued_again_after_a_poll_interval() {
             ..Setup::default()
         },
         |daemon, stop| {
-            daemon.poll_once().expect("baseline poll");
+            let mut cache = PrCache::new();
+            daemon.poll_once(&mut cache).expect("baseline poll");
             notifying(daemon, stop, || {
                 fixture.request("acme/app", 1, &[requested(10, "tanaka")]);
-                daemon.poll_once().expect("poll");
+                daemon.poll_once(&mut cache).expect("poll");
                 wait_for(|| {
                     fixture.state().requests["acme/app#1@10"]
                         .error
@@ -605,22 +616,23 @@ fn oldest_notification_is_closed_for_a_new_request() {
                 ..Setup::default()
             },
             |daemon, stop| {
-                daemon.poll_once().expect("baseline poll");
+                let mut cache = PrCache::new();
+                daemon.poll_once(&mut cache).expect("baseline poll");
                 let queued = if late { 3 } else { 4 };
                 for number in 1..=queued {
                     fixture.request("acme/app", number, &[requested(number * 10, "tanaka")]);
                 }
-                daemon.poll_once().expect("poll");
+                daemon.poll_once(&mut cache).expect("poll");
                 notifying(daemon, stop, || {
                     if late {
                         fixture.wait_status("acme/app#3@30", Status::Notifying);
                         fixture.request("acme/app", 4, &[requested(40, "tanaka")]);
-                        daemon.poll_once().expect("poll the new request");
+                        daemon.poll_once(&mut cache).expect("poll the new request");
                     }
                     if slow_close {
                         wait_for(|| closing.load(Ordering::SeqCst));
                         for _ in 0..5 {
-                            daemon.poll_once().expect("poll while closing");
+                            daemon.poll_once(&mut cache).expect("poll while closing");
                             thread::sleep(Duration::from_millis(10));
                         }
                         released.store(true, Ordering::SeqCst);
@@ -755,15 +767,16 @@ fn scheduled_batch_waits_for_the_first_successful_poll_after_restart() {
     };
 
     fixture.with_daemon(&setup, |daemon, _| {
+        let mut cache = PrCache::new();
         daemon.batch_once();
         assert_eq!(fixture.state().last_batch, None);
 
-        assert!(daemon.poll_once().is_err());
+        assert!(daemon.poll_once(&mut cache).is_err());
         daemon.batch_once();
         assert_eq!(fixture.state().last_batch, None);
 
         fixture.overrides.lock().expect("clear failure").clear();
-        daemon.poll_once().expect("poll after failure");
+        daemon.poll_once(&mut cache).expect("poll after failure");
         daemon.batch_once();
         daemon.batch_once();
     });
@@ -789,8 +802,9 @@ fn first_poll_keeps_existing_requests_as_the_baseline() {
             ..Setup::default()
         },
         |daemon, _| {
+            let mut cache = PrCache::new();
             daemon.batch_once();
-            daemon.poll_once().expect("baseline poll");
+            daemon.poll_once(&mut cache).expect("baseline poll");
             daemon.batch_once();
         },
     );
@@ -821,7 +835,8 @@ fn scheduled_batch_starts_my_reviews_and_reports_the_others_at_the_ready_time() 
     };
 
     fixture.with_daemon(&setup, |daemon, _| {
-        daemon.poll_once().expect("poll before the batch");
+        let mut cache = PrCache::new();
+        daemon.poll_once(&mut cache).expect("poll before the batch");
         daemon.batch_once();
     });
     *clock.lock().expect("move the clock") = tokyo("2026-11-18T10:55:00");
@@ -876,7 +891,8 @@ fn batch_is_reported_in_a_chat_that_links_each_review_chat() {
             ..Setup::default()
         },
         |daemon, _| {
-            daemon.poll_once().expect("poll before the batch");
+            let mut cache = PrCache::new();
+            daemon.poll_once(&mut cache).expect("poll before the batch");
             daemon.batch_once();
         },
     );
@@ -913,7 +929,8 @@ fn batch_notification_cut_short_by_a_stop_is_shown_once_after_the_restart() {
     });
 
     fixture.with_daemon(&setup, |daemon, _| {
-        daemon.poll_once().expect("poll before the batch");
+        let mut cache = PrCache::new();
+        daemon.poll_once(&mut cache).expect("poll before the batch");
         daemon.batch_once();
     });
     let kept = fixture.state().pending_digests.len();
@@ -941,12 +958,14 @@ fn missed_slot_runs_once_and_not_again_after_a_restart() {
     };
 
     fixture.with_daemon(&setup, |daemon, _| {
-        daemon.poll_once().expect("poll before the batch");
+        let mut cache = PrCache::new();
+        daemon.poll_once(&mut cache).expect("poll before the batch");
         daemon.batch_once();
     });
     fixture.request("acme/app", 5, &[requested(50, "sato")]);
     fixture.with_daemon(&setup, |daemon, _| {
-        daemon.poll_once().expect("poll the new request");
+        let mut cache = PrCache::new();
+        daemon.poll_once(&mut cache).expect("poll the new request");
         daemon.batch_once();
     });
 
@@ -1001,7 +1020,8 @@ fn batches_check_the_current_request_before_starting() {
                 ..Setup::default()
             },
             |daemon, _| {
-                daemon.poll_once().expect("poll before the batch");
+                let mut cache = PrCache::new();
+                daemon.poll_once(&mut cache).expect("poll before the batch");
 
                 match case {
                     "withdrawn" => fixture.set_live(live("open", &[], &[])),
@@ -1455,6 +1475,7 @@ fn re_request_while_the_reviews_are_read_keeps_a_selected_request_from_starting(
                 ..Setup::default()
             },
             |daemon, _| {
+                let mut cache = PrCache::new();
                 thread::scope(|scope| {
                     let batch = scope.spawn(|| daemon.batch_once());
                     wait_for(|| looking.load(Ordering::SeqCst));
@@ -1464,7 +1485,9 @@ fn re_request_while_the_reviews_are_read_keeps_a_selected_request_from_starting(
                         &[requested(30, "sato"), requested(31, "sato")],
                     );
                     if polled {
-                        daemon.poll_once().expect("poll during the lookup");
+                        daemon
+                            .poll_once(&mut cache)
+                            .expect("poll during the lookup");
                     }
                     released.store(true, Ordering::SeqCst);
                     batch.join().expect("join the batch");
@@ -1579,15 +1602,21 @@ fn poll_without_batches_keeps_naming_the_latest_event_without_reading_the_review
             .to_string();
 
     fixture.with_daemon(&Setup::default(), |daemon, _| {
-        daemon.poll_once().expect("baseline poll");
+        let mut cache = PrCache::new();
+        daemon.poll_once(&mut cache).expect("baseline poll");
         fixture.request("acme/app", 12, &[direct.clone(), team.clone()]);
-        daemon.poll_once().expect("poll both requests");
+        daemon.poll_once(&mut cache).expect("poll both requests");
         fixture.request("acme/app", 12, &[direct, team, removed]);
-        daemon.poll_once().expect("poll after the team's removal");
+        daemon
+            .poll_once(&mut cache)
+            .expect("poll after the team's removal");
+        daemon.poll_once(&mut cache).expect("poll unchanged PR");
     });
 
     let keys = fixture.state().requests.into_keys().collect::<Vec<_>>();
     assert_eq!(keys, ["acme/app#12@20"]);
+    let events = "gh api --paginate repos/acme/app/issues/12/events";
+    assert_eq!(fixture.count_calls(events), 2);
     assert_eq!(
         fixture.calls_starting("gh api repos/acme/app/pulls/12"),
         Vec::<String>::new()
@@ -1596,14 +1625,18 @@ fn poll_without_batches_keeps_naming_the_latest_event_without_reading_the_review
     // Restarted with batches while the PR is unchanged, so only the restart makes the cached event 20 be read again.
     fixture.config.batches = Fixture::batched().config.batches;
     fixture.with_daemon(&Setup::default(), |daemon, _| {
+        let mut cache = PrCache::new();
         daemon.recover().expect("recover on the restart");
-        daemon.poll_once().expect("poll after the restart");
+        daemon
+            .poll_once(&mut cache)
+            .expect("poll after the restart");
     });
     let queued = queue(&fixture.state())
         .into_iter()
         .map(|entry| entry.key)
         .collect::<Vec<_>>();
 
+    assert_eq!(fixture.count_calls(events), 3);
     assert_eq!(queued, ["acme/app#12@10"]);
     assert_eq!(fixture.status("acme/app#12@20"), Status::Withdrawn);
 }
@@ -1718,7 +1751,9 @@ fn poll_in_batch_mode_clears_the_github_notifications_of_requested_prs() {
         ])
         .to_string();
 
-        let polled = fixture.with_daemon(&Setup::default(), |daemon, _| daemon.poll_once());
+        let polled = fixture.with_daemon(&Setup::default(), |daemon, _| {
+            daemon.poll_once(&mut PrCache::new())
+        });
 
         assert_eq!(polled, Ok(()), "case: {name}");
         assert_eq!(

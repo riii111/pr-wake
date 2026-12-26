@@ -14,7 +14,7 @@ pub(crate) struct ReviewState {
     #[serde(with = "blank")]
     pub(crate) login: Option<String>,
     pub(crate) requests: BTreeMap<String, Request>,
-    pub(crate) prs: BTreeMap<String, CachedPr>,
+    prs: LegacyPrs,
     #[serde(with = "poll_time")]
     pub(crate) last_poll: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -30,6 +30,10 @@ pub(crate) struct ReviewState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) pending_digests: Vec<PendingDigest>,
 }
+
+// Older versions require an object, but its entries depend on the previous run's configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct LegacyPrs {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PendingDigest {
@@ -72,15 +76,6 @@ pub(crate) struct Found {
     pub(crate) requester: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) team: Option<String>,
-}
-
-// What the last read of a PR's events found, kept until the PR is updated again.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CachedPr {
-    pub(crate) updated_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) found: Option<Found>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -714,8 +709,8 @@ mod tests {
             assert_eq!(request.first_seen, at("2026-11-12T03:00:00.123Z"));
             assert!(request.review_started);
             assert!(!state.requests["acme/app#2@20"].review_started);
-            let cached = state.prs["acme/app#1"].found.as_ref().expect("cached");
-            assert_eq!(cached.team.as_deref(), Some("acme/backend"));
+            let saved = serde_json::to_value(&state).expect("rewrite old state");
+            assert_eq!(saved["prs"], serde_json::json!({}));
         }
 
         #[test]

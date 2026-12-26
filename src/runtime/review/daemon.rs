@@ -23,7 +23,8 @@ use crate::{
         notice::Selection,
         parse_pr_ref,
         request::{
-            SearchHit, current_request, pending_requests, pr_key, request_queries, still_requested,
+            PrCache, SearchHit, current_request, pending_requests, pr_key, request_queries,
+            still_requested,
         },
         selection::{SelectedOutcome, SelectionRecord, is_selection_id},
         state::{Found, PendingDigest, Request, ReviewState, Status},
@@ -128,8 +129,6 @@ impl<'deps> Daemon<'deps> {
     pub(super) fn recover(&self) -> Result<(), String> {
         let mut state = self.lock_state();
         state.recover((self.deps.now)());
-        // The cache names each PR's request as the previous config resolved it, so the first poll reads them all again.
-        state.prs.clear();
         let saved = self.save(&state);
         drop(state);
         saved?;
@@ -139,6 +138,7 @@ impl<'deps> Daemon<'deps> {
 
     fn poll_loop(&self) -> Result<(), String> {
         let interval = self.poll_interval();
+        let mut cache = PrCache::new();
         let mut failures = 0;
         loop {
             // Checked before each poll, so no poll runs on a program replaced while it slept.
@@ -148,7 +148,7 @@ impl<'deps> Daemon<'deps> {
                 return Err(REPLACED.to_owned());
             }
 
-            let delay = match self.poll_once() {
+            let delay = match self.poll_once(&mut cache) {
                 Ok(()) => {
                     failures = 0;
                     interval
@@ -170,11 +170,8 @@ impl<'deps> Daemon<'deps> {
         }
     }
 
-    pub(super) fn poll_once(&self) -> Result<(), String> {
-        let (login, cache) = {
-            let state = self.lock_state();
-            (state.login.clone(), state.prs.clone())
-        };
+    fn poll_once(&self, cache: &mut PrCache) -> Result<(), String> {
+        let login = self.lock_state().login.clone();
         let github = GhRest {
             run: self.deps.tools.run,
             gh: &self.deps.tools.commands.gh,
@@ -198,7 +195,7 @@ impl<'deps> Daemon<'deps> {
         }
         // Only a batch queues requests for a later choice, so only then is each one named after the reviewers GitHub asks now.
         let live_targets = config.batches.is_some();
-        let pending = pending_requests(hits, &cache, &login, &config.teams, |hit| {
+        let pending = pending_requests(hits, cache, &login, &config.teams, |hit| {
             let requests = github.review_requests(&hit.repo, hit.number)?;
             let live = live_targets
                 .then(|| {
@@ -212,12 +209,11 @@ impl<'deps> Daemon<'deps> {
         .map_err(|error| self.record_error(error))?;
 
         let now = (self.deps.now)();
-        let pending_count = pending.found.len();
+        let pending_count = pending.len();
         let mut state = self.lock_state();
         let baseline = state.is_new();
-        let added = state.apply_poll(pending.found, now, baseline);
+        let added = state.apply_poll(pending, now, baseline);
         state.login = Some(login);
-        state.prs = pending.prs;
         state.last_poll = Some(now);
         state.last_error = None;
         let saved = self.save(&state);
