@@ -93,9 +93,6 @@ pub(crate) trait GitHub {
         pr: &PrRef,
         bots: &[ReviewBot],
     ) -> Result<PrDetail, ReadError>;
-
-    // The open PRs the account wrote in the repository.
-    fn open_pulls(&mut self, account: &str, repo: &str) -> Result<Vec<PrRef>, ReadError>;
 }
 
 // The message may name a path or what a command printed, so the log records the kind alone.

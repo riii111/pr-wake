@@ -65,7 +65,7 @@ pub(super) enum WatchCommand {
         #[arg(
             long = "pr",
             value_name = "PR",
-            help = "A PR to check; the configured repositories' open PRs when none"
+            help = "A PR to check; defaults to linked PRs that have not ended"
         )]
         prs: Vec<String>,
     },

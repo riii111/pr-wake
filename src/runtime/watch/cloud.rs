@@ -14,7 +14,6 @@ use super::{
 };
 use crate::{
     app::watch::{
-        config::WatchConfig,
         pr::{self, PrLink},
         worker::CLOUD_WORKER,
     },
@@ -112,7 +111,6 @@ fn poll(
     let sender = watch_record::load_sender(&paths.state)
         .map_err(|_| "sender unreadable")?
         .ok_or("no sender registered")?;
-    let config = watch_record::load_config(&paths.config).map_err(|_| "config unreadable")?;
     for worker in workers {
         if stop.is_requested() {
             break;
@@ -127,7 +125,7 @@ fn poll(
             }
             serde_json::from_str(&result_text(&answer)).map_err(|_| "invalid thread response")
         };
-        if let Err(reason) = scan(&paths.state, &worker, &config, read) {
+        if let Err(reason) = scan(&paths.state, &worker, read) {
             StdoutLog.write(
                 Entry::new("cloud_worker_scan_failed")
                     .with("worker", worker)
@@ -151,7 +149,6 @@ struct Turn {
 fn scan(
     root: &Path,
     worker: &str,
-    config: &WatchConfig,
     mut read: impl FnMut(&Map<String, Value>) -> Result<Value, &'static str>,
 ) -> Result<(), &'static str> {
     let checkpoint = root.join(format!("cloud-{worker}.json"));
@@ -185,9 +182,7 @@ fn scan(
             let mut next = turn.next_item_cursor;
             loop {
                 for item in &items {
-                    if let Some(pr) = created_pr(item)
-                        && config.account_for(&pr.pr.repo).is_some()
-                    {
+                    if let Some(pr) = created_pr(item) {
                         let at = jiff::SignedDuration::try_from_secs_f64(
                             turn.started_at.ok_or("missing creation turn time")?,
                         )

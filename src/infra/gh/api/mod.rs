@@ -296,20 +296,6 @@ impl GitHub for GhApi<'_> {
         let lists = self.read_lists(account, pr, pull)?;
         Ok(pull::detail_of(pull, &lists, bots))
     }
-
-    fn open_pulls(&mut self, account: &str, repo: &str) -> Result<Vec<PrRef>, ReadError> {
-        let search = format!("repo:{repo} is:pr is:open draft:false author:{account}");
-        let variables = Map::from_iter([("search".to_owned(), Value::from(search))]);
-        let data = self.query(account, query::OPEN_QUERY, variables)?;
-        Ok(pull::nodes_of(data.get("search"))
-            .iter()
-            .filter_map(|node| node.get("number")?.as_u64())
-            .map(|number| PrRef {
-                repo: repo.to_owned(),
-                number,
-            })
-            .collect())
-    }
 }
 
 fn data_of(ran: Result<CommandOutput, CommandError>) -> Result<Object, ReadError> {
@@ -339,6 +325,9 @@ fn data_of(ran: Result<CommandOutput, CommandError>) -> Result<Object, ReadError
         .and_then(Value::as_array)
         .filter(|errors| !errors.is_empty())
     {
+        if let Some(summaries) = partial_summaries(&body, errors) {
+            return Ok(summaries);
+        }
         return Err(rejected(format!("GitHub answered: {}", errors_of(errors))));
     }
 
@@ -354,6 +343,17 @@ fn data_of(ran: Result<CommandOutput, CommandError>) -> Result<Object, ReadError
         Some(Value::Object(data)) => Ok(data.clone()),
         _ => Err(rejected("GitHub answered without data".to_owned())),
     }
+}
+
+fn partial_summaries(body: &Object, errors: &[Value]) -> Option<Object> {
+    let mut data = body.get("data")?.as_object()?.clone();
+    for error in errors {
+        // Only the summary query has pN aliases. A nested failure invalidates that PR's entire summary.
+        let alias = error.get("path")?.as_array()?.first()?.as_str()?;
+        alias.strip_prefix('p')?.parse::<usize>().ok()?;
+        *data.get_mut(alias)? = Value::Null;
+    }
+    data.values().any(|value| !value.is_null()).then_some(data)
 }
 
 fn errors_of(errors: &[Value]) -> String {
@@ -673,6 +673,39 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_pr_does_not_hide_other_summaries_or_supply_partial_state() {
+        let recorder = Recorder::new();
+        let mut api = recorder.api(|_| {
+            let response = json!({
+                "data": {
+                    "p0": null,
+                    "p1": { "pullRequest": pull() },
+                    "p2": { "pullRequest": { "state": "OPEN" } }
+                },
+                "errors": [
+                    { "path": ["p0"], "message": "Repository not found" },
+                    { "path": ["p2", "pullRequest", "commits"], "message": "Forbidden" }
+                ]
+            });
+            output(1, &response.to_string(), "")
+        });
+        let private = PrRef {
+            repo: "another/private".to_owned(),
+            number: 1,
+        };
+        let partial = PrRef {
+            repo: "org/partial".to_owned(),
+            number: 2,
+        };
+
+        let summaries = api
+            .summaries("owner", &[private, pay(), partial], &[])
+            .expect("partial response");
+
+        assert!(matches!(summaries.as_slice(), [None, Some(_), None]));
+    }
+
+    #[test]
     fn check_run_bot_progress_is_read_from_its_latest_run() {
         let status = |state: &str, created_at: &str| BotStatus {
             state: state.to_owned(),
@@ -852,6 +885,16 @@ mod tests {
                 (ReadErrorKind::Rejected, "GitHub answered without JSON"),
             ),
             (
+                "unscoped_error_with_partial_data",
+                (0, TOKEN, ""),
+                (
+                    1,
+                    r#"{"errors":[{"message":"rate limit"}],"data":{"p0":{"pullRequest":{}}}}"#,
+                    "",
+                ),
+                (ReadErrorKind::Rejected, "GitHub answered: rate limit"),
+            ),
+            (
                 "graphql_errors",
                 (0, TOKEN, ""),
                 (
@@ -877,7 +920,7 @@ mod tests {
                 Box::new(Instant::now),
             );
 
-            let failed = api.open_pulls("owner", "org/pay");
+            let failed = api.summaries("owner", &[pay()], &[]);
 
             let error = failed.expect_err("failed");
             assert_eq!(
@@ -886,22 +929,6 @@ mod tests {
                 "case: {name}"
             );
         }
-    }
-
-    #[test]
-    fn open_prs_are_searched_by_the_account_in_the_repository() {
-        let recorder = Recorder::new();
-        let mut api = recorder.api(|_| {
-            answer(&json!({ "data": { "search": { "nodes": [{ "number": 7 }, {}, { "number": 9 }] } } }))
-        });
-
-        let open = api.open_pulls("owner", "org/pay").expect("search the PRs");
-
-        assert_eq!(open.iter().map(|pr| pr.number).collect::<Vec<_>>(), [7, 9]);
-        assert_eq!(
-            recorder.posts.borrow()[0].variables,
-            json!({ "search": "repo:org/pay is:pr is:open draft:false author:owner" })
-        );
     }
 
     impl Recorder {

@@ -47,7 +47,6 @@ pub(crate) struct Watch<'deps> {
 struct Tracked {
     link: PrLink,
     state: WatchState,
-    account: String,
     // What is on disk, so a state is written only when the cycle changed it.
     before: WatchState,
 }
@@ -135,14 +134,12 @@ pub(crate) fn run_cycle(
 
     let mut tracked = Vec::new();
     for link in links {
-        if let Some(entry) = open_entry(deps, &config, link, over)? {
+        if let Some(entry) = open_entry(deps, link, over)? {
             tracked.push(entry);
         }
     }
 
-    for (account, due) in due_by_account(&tracked, now.timestamp(), &config) {
-        poll_account(deps, &config, &account, &mut tracked, &due, now.timestamp());
-    }
+    poll_due(deps, &config, &mut tracked, now.timestamp());
 
     for entry in &mut tracked {
         deliver(deps, &config, entry, &now);
@@ -166,7 +163,6 @@ fn acquire_lock(root: &Path) -> Result<ProcessLock, Failure> {
 
 fn open_entry(
     deps: &CycleDeps<'_>,
-    config: &WatchConfig,
     link: PrLink,
     over: &mut HashSet<String>,
 ) -> Result<Option<Tracked>, Failure> {
@@ -184,8 +180,7 @@ fn open_entry(
     }
 
     let before = state.clone();
-    let opened = watch::open(&mut state, &link.worker, &link.pr.repo, config);
-    if let Some(handed) = opened.handed_over {
+    if let Some(handed) = watch::hand_over(&mut state, &link.worker) {
         deps.log.write(
             Entry::new("handed_over")
                 .with("pr", link.url.as_str())
@@ -193,69 +188,55 @@ fn open_entry(
                 .with("to", handed.to),
         );
     }
-    let Some(account) = opened.account.map(str::to_owned) else {
+    if state.status.is_finished() {
         if state != before {
             save(deps.paths, &link.pr, &state)?;
         }
         return Ok(None);
-    };
+    }
     Ok(Some(Tracked {
         link,
         state,
-        account,
         before,
     }))
 }
 
-// Each account's PRs are read in one query, in the order the accounts first appear.
-fn due_by_account(
-    tracked: &[Tracked],
-    now: Timestamp,
-    config: &WatchConfig,
-) -> Vec<(String, Vec<usize>)> {
-    let mut due: Vec<(String, Vec<usize>)> = Vec::new();
-    for (index, entry) in tracked.iter().enumerate() {
-        if !watch::is_due(&entry.state, now, config) {
-            continue;
-        }
-        match due
-            .iter_mut()
-            .find(|(account, _)| *account == entry.account)
-        {
-            Some((_, indexes)) => indexes.push(index),
-            None => due.push((entry.account.clone(), vec![index])),
-        }
-    }
-    due
-}
-
-fn poll_account(
+fn poll_due(
     deps: &mut CycleDeps<'_>,
     config: &WatchConfig,
-    account: &str,
     tracked: &mut [Tracked],
-    due: &[usize],
     now: Timestamp,
 ) {
+    let due = tracked
+        .iter_mut()
+        .filter(|entry| watch::is_due(&entry.state, now, config))
+        .collect::<Vec<_>>();
+    if due.is_empty() {
+        return;
+    }
+
     let prs = due
         .iter()
-        .map(|&index| tracked[index].link.pr.clone())
+        .map(|entry| entry.link.pr.clone())
         .collect::<Vec<_>>();
-    let summaries = match deps.github.summaries(account, &prs, &config.review_bots) {
+    let summaries = match deps
+        .github
+        .summaries(&config.account, &prs, &config.review_bots)
+    {
         Ok(summaries) => summaries,
         Err(error) => {
             deps.log.write(
                 Entry::new("poll_failed")
-                    .with("account", account)
+                    .with("account", config.account.as_str())
                     .with("error", error.kind.tag()),
             );
             return;
         }
     };
 
-    for (position, &index) in due.iter().enumerate() {
+    for (position, entry) in due.into_iter().enumerate() {
         let summary = summaries.get(position).cloned().flatten();
-        apply_summary(deps, config, &mut tracked[index], summary, now);
+        apply_summary(deps, config, entry, summary, now);
     }
 }
 
@@ -273,7 +254,7 @@ fn apply_summary(
             deps.log.write(
                 Entry::new("pr_unreadable")
                     .with("pr", pr)
-                    .with("account", entry.account.as_str()),
+                    .with("account", config.account.as_str()),
             );
         }
         Observed::Ended => {
@@ -297,7 +278,7 @@ fn apply_summary(
 
     let detail = match deps
         .github
-        .detail(&entry.account, &entry.link.pr, &config.review_bots)
+        .detail(&config.account, &entry.link.pr, &config.review_bots)
     {
         Ok(detail) => detail,
         // The summary is left as it was, so the next cycle reads the detail again.
@@ -316,7 +297,6 @@ fn apply_summary(
         &summary,
         &detail,
         entry.link.linked_at,
-        &entry.account,
         config,
     );
     if !queued.is_empty() {
@@ -423,7 +403,7 @@ fn send(
     let worker = entry.link.worker.as_str();
     let human_approval = deps
         .github
-        .detail(&entry.account, &entry.link.pr, &config.review_bots)
+        .detail(&config.account, &entry.link.pr, &config.review_bots)
         .map_or(HumanApproval::Unknown, |detail| detail.human_approval);
     let sending = watch::prepare_send(&entry.state, pr, now, config, human_approval);
     // A watch stopped mid-send must never send the message again, so the halted mark is saved before the call.
@@ -755,6 +735,37 @@ mod tests {
         use super::*;
 
         #[test]
+        fn one_poll_picks_up_links_across_owners_and_clears_the_old_skip_reason() {
+            let fixture = Fixture::new(json!({}), Read::First, "worker");
+            let other = PrLink {
+                pr: PrRef {
+                    repo: "another/repo".to_owned(),
+                    number: 7,
+                },
+                url: "https://github.com/another/repo/pull/7".to_owned(),
+                worker: "other-worker".to_owned(),
+                linked_at: at(LINKED_AT),
+            };
+            let root = &fixture.paths.state;
+            watch_record::record_link(root, &other).expect("link other PR");
+            let skipped = WatchState {
+                reason: Some("repository is not configured".to_owned()),
+                ..WatchState::default()
+            };
+            save(&fixture.paths, &other.pr, &skipped).expect("save previous state");
+
+            fixture.cycle();
+            let resumed = watch_record::load_watch_state(root, &other.pr).expect("read other PR");
+
+            assert_eq!(fixture.calls.borrow().summaries, 1);
+            assert!(fixture.state().summary.is_some());
+            assert!(resumed.summary.is_some());
+            assert_eq!(resumed.reason, None);
+            assert_eq!(resumed.worker.as_deref(), Some("other-worker"));
+            assert!(fixture.sent().is_empty());
+        }
+
+        #[test]
         fn failed_first_read_of_the_detail_is_logged_by_its_kind_and_tried_again_next_cycle() {
             let fixture = Fixture::new(json!({}), Read::First, "worker");
             fixture.update(|world| {
@@ -814,18 +825,24 @@ mod tests {
             );
         }
 
-        #[test]
-        fn pr_of_a_repository_the_config_does_not_list_is_left_unpolled() {
-            let fixture = Fixture::new(json!({ "repositories": {} }), Read::Again, "worker");
+        #[rstest::rstest]
+        #[case::ended(WatchStatus::Ended)]
+        #[case::stopped(WatchStatus::Stopped)]
+        #[case::halted(WatchStatus::Halted)]
+        fn finished_watch_is_left_unread(#[case] status: WatchStatus) {
+            let fixture = Fixture::new(json!({}), Read::Again, "worker");
+            let state = WatchState {
+                status,
+                worker: Some("worker".to_owned()),
+                ..fixture.state()
+            };
+            save(&fixture.paths, &pay(), &state).expect("save state");
 
             fixture.cycle();
 
             assert_eq!(fixture.calls.borrow().summaries, 0);
             assert!(fixture.sent().is_empty());
-            assert_eq!(
-                fixture.state().reason.as_deref(),
-                Some("repository is not configured")
-            );
+            assert_eq!(fixture.state(), state);
         }
 
         #[test]
@@ -1158,7 +1175,7 @@ mod tests {
                 state: root.path().join("state/harnexus-crew/watch"),
             };
             let mut written = json!({
-                "repositories": { "org/pay": { "account": "owner" } },
+                "account": "owner",
                 "quietHours": null,
             });
             if let (Some(written), Value::Object(config)) = (written.as_object_mut(), config) {
@@ -1414,10 +1431,11 @@ mod tests {
     impl GitHub for FakeGitHub<'_> {
         fn summaries(
             &mut self,
-            _account: &str,
+            account: &str,
             prs: &[PrRef],
             _bots: &[ReviewBot],
         ) -> Result<Vec<Option<PrSummary>>, ReadError> {
+            assert_eq!(account, "owner");
             self.0.calls.borrow_mut().summaries += 1;
             let world = self.0.world.borrow();
             Ok(prs.iter().map(|_| Some(world.summary.clone())).collect())
@@ -1446,10 +1464,6 @@ mod tests {
                 comments: world.comments.clone(),
                 no_actionable: Vec::new(),
             })
-        }
-
-        fn open_pulls(&mut self, _account: &str, _repo: &str) -> Result<Vec<PrRef>, ReadError> {
-            Ok(Vec::new())
         }
     }
 

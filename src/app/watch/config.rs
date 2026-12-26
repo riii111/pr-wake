@@ -1,7 +1,4 @@
-use std::{
-    collections::{BTreeMap, HashSet},
-    sync::LazyLock,
-};
+use std::{collections::HashSet, sync::LazyLock};
 
 use regex::Regex;
 use serde::{
@@ -19,8 +16,7 @@ use super::{
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(try_from = "ConfigFile")]
 pub(crate) struct WatchConfig {
-    // Keyed in lower case, since GitHub matches owners and names without case.
-    pub(crate) repositories: BTreeMap<String, Repository>,
+    pub(crate) account: String,
     pub(crate) review_bots: Vec<ReviewBot>,
     pub(crate) ignore: Vec<IgnoreRule>,
     pub(crate) poll_interval_seconds: u64,
@@ -29,14 +25,6 @@ pub(crate) struct WatchConfig {
     pub(crate) quiet_hours: Option<QuietHours>,
     // Put at the top of every message, as a skill to use or the way to report.
     pub(crate) instructions: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Repository {
-    // Fixed per repository, so switching the active gh account never points a poll at a repository it cannot see.
-    #[serde(deserialize_with = "login")]
-    pub(crate) account: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -64,7 +52,8 @@ pub(crate) struct QuietHours {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ConfigFile {
-    repositories: BTreeMap<String, Repository>,
+    #[serde(deserialize_with = "login")]
+    account: String,
     #[serde(default)]
     review_bots: ReviewBots,
     #[serde(default)]
@@ -133,48 +122,15 @@ struct CheckRun {
 const MIN_POLL_INTERVAL: u64 = 30;
 const MIN_IDLE_INTERVAL: u64 = 60;
 
-static REPOSITORY: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"));
 static LOGIN: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^[A-Za-z0-9][A-Za-z0-9_.-]*(\[bot\])?$"));
 static BOT_ID: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[a-z0-9-]+$"));
 static CLOCK: LazyLock<Regex> = LazyLock::new(|| pattern(r"^([01][0-9]|2[0-3]):([0-5][0-9])$"));
 
-impl WatchConfig {
-    pub(crate) fn account_for(&self, repo: &str) -> Option<&str> {
-        if !REPOSITORY.is_match(repo) {
-            return None;
-        }
-        let normalized = repo.to_lowercase();
-        let (owner, _) = normalized.split_once('/')?;
-        self.repositories
-            .get(&normalized)
-            .or_else(|| self.repositories.get(&format!("{owner}/*")))
-            .map(|repository| repository.account.as_str())
-    }
-}
-
 impl TryFrom<ConfigFile> for WatchConfig {
     type Error = String;
 
     fn try_from(file: ConfigFile) -> Result<Self, Self::Error> {
-        let repositories = file
-            .repositories
-            .into_iter()
-            .map(|(name, repository)| {
-                let candidate = name
-                    .strip_suffix("/*")
-                    .map_or_else(|| name.clone(), |owner| format!("{owner}/repo"));
-                if REPOSITORY.is_match(&candidate) {
-                    Ok((name.to_lowercase(), repository))
-                } else {
-                    Err(format!(
-                        "repositories: {name:?} is not owner/name or owner/*"
-                    ))
-                }
-            })
-            .collect::<Result<_, _>>()?;
-
         if file.poll_interval_seconds < MIN_POLL_INTERVAL {
             return Err(format!(
                 "pollIntervalSeconds must be at least {MIN_POLL_INTERVAL}"
@@ -197,7 +153,7 @@ impl TryFrom<ConfigFile> for WatchConfig {
         }
 
         Ok(Self {
-            repositories,
+            account: file.account,
             review_bots: file.review_bots.0,
             ignore: file.ignore,
             poll_interval_seconds: file.poll_interval_seconds,
@@ -378,12 +334,7 @@ mod tests {
         assert_eq!(
             config,
             WatchConfig {
-                repositories: BTreeMap::from([(
-                    "org/pay".to_owned(),
-                    Repository {
-                        account: "owner".to_owned(),
-                    },
-                )]),
+                account: "owner".to_owned(),
                 review_bots: vec![reviewers::coderabbit()],
                 ignore: Vec::new(),
                 poll_interval_seconds: 30,
@@ -408,23 +359,6 @@ mod tests {
             Some("$task-worker")
         );
         assert!(blank.is_err());
-    }
-
-    #[test]
-    fn owner_patterns_include_future_repositories_and_allow_exact_overrides() {
-        let config = parse(&json!({"repositories": {
-            "Org/*": {"account": "owner"},
-            "org/private": {"account": "other"},
-            "Solo/Pay": {"account": "solo"}
-        }}))
-        .expect("parse the config");
-
-        assert_eq!(config.account_for("solo/PAY"), Some("solo"));
-        assert_eq!(config.account_for("solo/other"), None);
-        assert_eq!(config.account_for("ORG/new-repo"), Some("owner"));
-        assert_eq!(config.account_for("org/private"), Some("other"));
-        assert_eq!(config.account_for("other/new-repo"), None);
-        assert_eq!(config.account_for("org/a/b"), None);
     }
 
     #[test]
@@ -586,9 +520,9 @@ mod tests {
                 "ignore[0].author",
             ),
             (
-                "repository_not_owner_and_name",
-                json!({ "repositories": { "pay": { "account": "owner" } } }),
-                "repositories",
+                "invalid_account",
+                json!({ "account": "org/user" }),
+                "account",
             ),
             (
                 "poll_interval_too_short",
@@ -615,7 +549,7 @@ mod tests {
 
     // Read as the watch reads its config file, so an error names the field it is in.
     fn parse(fields: &Value) -> Result<WatchConfig, String> {
-        let mut config = json!({ "repositories": { "org/pay": { "account": "owner" } } });
+        let mut config = json!({ "account": "owner" });
         if let (Some(config), Some(fields)) = (config.as_object_mut(), fields.as_object()) {
             config.extend(fields.clone());
         }

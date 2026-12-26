@@ -38,7 +38,7 @@ sequenceDiagram
 ### 導入
 
 1. [harnexus](https://github.com/riii111/harnexus)のcall socketを有効にして起動する
-2. `~/.config/harnexus/pr-watch.json`に監視するリポジトリとGitHubアカウントを書く
+2. `~/.config/harnexus/pr-watch.json`に、`gh`でログイン済みのGitHubアカウントを指定する
 3. `pr-wake watch install`で常駐を始める
 4. 送信元に使うCodex Appのチャットで`pr-wake watch sender`を実行する
 
@@ -46,18 +46,18 @@ sequenceDiagram
 
 ```json
 {
-  "repositories": {
-    "owner/repo": { "account": "github-user" },
-    "another-owner/*": { "account": "github-user" }
-  }
+  "account": "github-user"
 }
 ```
 
-ワーカーのチャットで`pr-wake watch link <PRのURL>`を実行すると、そのPRの監視が始まる。
-`owner/*`は、そのownerのすべてのリポジトリに適用する。同じリポジトリの個別設定があればそちらを優先する。
-ワイルドカード指定で引数なしの`dry-run`を使うと、そのownerで紐づけ済みのPRを確認する。
+旧設定を使っている場合は、`repositories`全体を上の例のように`account`に置き換える。
+すべてのPRの読み取りにこのアカウントを使う。既存の紐づけや通知履歴はそのまま使える。
 
-監視状況は`pr-wake watch status`で確認できる。
+ワーカーのチャットで`pr-wake watch link <PRのURL>`を実行すると、そのPRの監視が始まる。
+リポジトリの事前登録は不要。監視状況は`pr-wake watch status`で確認できる。
+
+`pr-wake watch dry-run`は、紐づけ済みのPRからマージやクローズを確認済みのものを除いて、通知内容をプレビューする。
+`--pr <PRのURL>`を指定すると、未登録や終了済みのPRも個別に確認できる。
 
 ### レビューBotを追加・削除する
 
@@ -116,7 +116,7 @@ GitHubでマージ済みと確認した場合だけ通知する。単にクロ�
 ### Codex Cloudのworker
 
 Macの常駐監視は、タスクの統括が登録したCloud workerのチャットだけを1分間隔で確認する。
-監視対象のリポジトリにPRを作成すると、そのworkerにPRを紐づける。
+登録済みのworkerが`gh pr create`でPRを作成すると、そのworkerにPRを紐づける。
 監視中のPRは元の担当を維持する。読み取りが途中で失敗した場合は、次回、最後に確認を終えたターンから再確認する。
 Cloudの通知にも、Macで登録した送信用チャットを使う。
 

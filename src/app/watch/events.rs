@@ -27,8 +27,6 @@ pub(crate) fn next_events(
     detail: &PrDetail,
     state: &WatchState,
     linked_at: Timestamp,
-    // The owner's account is fixed per repository, so its comments are known without another request.
-    owner: &str,
     config: &WatchConfig,
 ) -> Found {
     // Discovery recovers the creation of a Cloud PR and may already be behind its first review.
@@ -43,7 +41,7 @@ pub(crate) fn next_events(
     }
 
     let mut seen = Seen::new(&state.seen);
-    let findings = new_findings(detail, &mut seen, linked_at, owner, config);
+    let findings = new_findings(detail, &mut seen, linked_at, config);
     let done = config
         .review_bots
         .iter()
@@ -89,7 +87,6 @@ fn new_findings(
     detail: &PrDetail,
     seen: &mut Seen,
     linked_at: Timestamp,
-    owner: &str,
     config: &WatchConfig,
 ) -> Vec<WatchEvent> {
     // A bot's findings wait for its review to complete, so they arrive with it in one message.
@@ -105,22 +102,27 @@ fn new_findings(
         .map(|(id, _)| id.as_str())
         .collect::<HashSet<_>>();
 
-    classify::classify(&detail.comments, owner, &config.ignore, &config.review_bots)
-        .into_iter()
-        .filter_map(|verdict| match verdict {
-            Verdict::Notified(finding) => Some(finding),
-            Verdict::Ignored(_) => None,
-        })
-        .filter(|finding| {
-            finding
-                .bot
-                .as_deref()
-                .is_none_or(|bot| !reviewing.contains(bot))
-                && time::is_at_or_after(&finding.created_at, linked_at)
-                && seen.insert(&finding.id)
-        })
-        .map(|finding| WatchEvent::Finding { finding })
-        .collect()
+    classify::classify(
+        &detail.comments,
+        &config.account,
+        &config.ignore,
+        &config.review_bots,
+    )
+    .into_iter()
+    .filter_map(|verdict| match verdict {
+        Verdict::Notified(finding) => Some(finding),
+        Verdict::Ignored(_) => None,
+    })
+    .filter(|finding| {
+        finding
+            .bot
+            .as_deref()
+            .is_none_or(|bot| !reviewing.contains(bot))
+            && time::is_at_or_after(&finding.created_at, linked_at)
+            && seen.insert(&finding.id)
+    })
+    .map(|finding| WatchEvent::Finding { finding })
+    .collect()
 }
 
 fn review_done(
@@ -265,7 +267,6 @@ mod tests {
 
     use super::*;
     use crate::app::watch::{
-        config::Repository,
         pr::{HumanApproval, PrComment},
         reviewers,
         state::{BotStatus, FailedCheck, Finding, PrSummary},
@@ -292,13 +293,7 @@ mod tests {
                 no_actionable: Vec::new(),
             };
 
-            let found = next_events(
-                &detail,
-                &WatchState::default(),
-                linked_at(),
-                "owner",
-                &config(),
-            );
+            let found = next_events(&detail, &WatchState::default(), linked_at(), &config());
 
             assert_eq!(
                 found,
@@ -324,13 +319,7 @@ mod tests {
                 })),
                 ..detail(vec![bot_comment(1, "**🟠 Major**")])
             };
-            let first = next_events(
-                &running,
-                &WatchState::default(),
-                linked_at(),
-                "owner",
-                &config(),
-            );
+            let first = next_events(&running, &WatchState::default(), linked_at(), &config());
             let finished = PrDetail {
                 summary: summary(Some(completed())),
                 no_actionable: vec!["coderabbit".to_owned()],
@@ -344,7 +333,6 @@ mod tests {
                     ..read_state(&[])
                 },
                 linked_at(),
-                "owner",
                 &config(),
             );
 
@@ -373,7 +361,7 @@ mod tests {
             ]);
             let state = read_state(&["bot:coderabbit", "inline:3"]);
 
-            let found = next_events(&detail, &state, linked_at(), "owner", &config());
+            let found = next_events(&detail, &state, linked_at(), &config());
 
             assert_eq!(finding_ids(&found.events), ["inline:2"]);
             assert_eq!(found.seen, ["bot:coderabbit", "inline:3", "inline:2"]);
@@ -397,7 +385,6 @@ mod tests {
                 &detail,
                 &read_state(&["bot:coderabbit"]),
                 linked_at(),
-                "owner",
                 &config(),
             );
 
@@ -459,7 +446,6 @@ mod tests {
                     &detail,
                     &read_state(&["bot:coderabbit"]),
                     linked_at(),
-                    "owner",
                     &config(),
                 );
 
@@ -506,7 +492,6 @@ mod tests {
                     &detail,
                     &read_state(&["bot:coderabbit"]),
                     linked_at(),
-                    "owner",
                     &config(),
                 );
 
@@ -521,7 +506,7 @@ mod tests {
                 ..detail(vec![bot_comment(1, "**🟠 Major**")])
             };
 
-            let found = next_events(&detail, &read_state(&[]), linked_at(), "owner", &config());
+            let found = next_events(&detail, &read_state(&[]), linked_at(), &config());
 
             assert_eq!(finding_ids(&found.events), ["inline:1"]);
             assert!(
@@ -560,13 +545,7 @@ mod tests {
                 ..detail(Vec::new())
             };
 
-            let found = next_events(
-                &detail,
-                &read_state(&["bot:claude"]),
-                linked_at(),
-                "owner",
-                &config,
-            );
+            let found = next_events(&detail, &read_state(&["bot:claude"]), linked_at(), &config);
 
             assert!(matches!(
                 found.events.as_slice(),
@@ -599,7 +578,7 @@ mod tests {
                     ..read_state(&["bot:coderabbit"])
                 };
 
-                let found = next_events(&detail, &state, linked_at(), "owner", &config());
+                let found = next_events(&detail, &state, linked_at(), &config());
 
                 assert_eq!(
                     (
@@ -646,13 +625,7 @@ mod tests {
             worker: Some("cloud:worker".to_owned()),
             ..WatchState::default()
         };
-        let result = next_events(
-            &detail(vec![review]),
-            &state,
-            linked_at(),
-            "owner",
-            &config(),
-        );
+        let result = next_events(&detail(vec![review]), &state, linked_at(), &config());
 
         assert_eq!(finding_ids(&result.events), ["inline:7"]);
     }
@@ -660,10 +633,10 @@ mod tests {
     fn read_twice(detail: &PrDetail) -> (Found, Found) {
         let mut state = read_state(&["bot:coderabbit"]);
         let config = config();
-        let first = next_events(detail, &state, linked_at(), "owner", &config);
+        let first = next_events(detail, &state, linked_at(), &config);
         state.seen.clone_from(&first.seen);
         state.conflict_head.clone_from(&first.conflict_head);
-        let again = next_events(detail, &state, linked_at(), "owner", &config);
+        let again = next_events(detail, &state, linked_at(), &config);
         (first, again)
     }
 
@@ -673,12 +646,7 @@ mod tests {
 
     fn config() -> WatchConfig {
         WatchConfig {
-            repositories: BTreeMap::from([(
-                "org/pay".to_owned(),
-                Repository {
-                    account: "owner".to_owned(),
-                },
-            )]),
+            account: "owner".to_owned(),
             review_bots: vec![reviewers::coderabbit()],
             ignore: Vec::new(),
             poll_interval_seconds: 60,
