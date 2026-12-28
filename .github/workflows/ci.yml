@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # The weekly run only checks for newly disclosed dependency vulnerabilities.
   schedule:
     - cron: '0 0 * * 1'
 
@@ -12,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'audit' || 'full' }}
   cancel-in-progress: true
 
 env:
@@ -21,6 +22,7 @@ env:
 
 jobs:
   lint:
+    if: github.event_name != 'schedule'
     name: Format and Clippy
     runs-on: ubuntu-latest
     steps:
@@ -46,6 +48,7 @@ jobs:
       - run: cargo machete
 
   test:
+    if: github.event_name != 'schedule'
     name: Test (${{ matrix.os }})
     # pr-wake runs on macOS, where the lock and process-group behavior it relies on must hold too.
     strategy:
